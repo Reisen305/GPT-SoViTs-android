@@ -61,7 +61,8 @@ class ZhTextNormalizer(config: JSONObject) {
     private fun postReplace(source:String):String{var text=source;POST.forEach{(a,b)->text=text.replace(a,b)};return text.replace(Regex("[-——《》【】<=>{}()（）#&@“”^_|\\\\]"),"")}
     private fun replacePunctuation(source:String):String{
         var text=source.replace("嗯","恩").replace("呣","母");PUNCT.forEach{(a,b)->text=text.replace(a,b)}
-        text=text.filter{it.code in 0x4e00..0x9fa5||it in ",.!?;:…-"};return text.replace(Regex("([,.!?;:…-])\\1+"),"$1")
+        text=text.replace('…', ',')
+        text=text.filter{it.code in 0x4e00..0x9fa5||it in ",.!?;:"};return text.replace(Regex("([,.!?;:])\\1+"),"$1")
     }
 
     companion object{

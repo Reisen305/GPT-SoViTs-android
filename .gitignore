@@ -21,6 +21,9 @@ keystore.properties
 *.onnx
 *.wav
 
+# Local device-specific native libraries.
+app/src/main/jniLibs/arm64-v8a/*.so
+
 # Python caches and local environments.
 __pycache__/
 *.py[cod]

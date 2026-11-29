@@ -22,7 +22,7 @@ def main() -> None:
     p.add_argument('--name',required=True); p.add_argument('--output',type=Path)
     p.add_argument('--pipeline-output',type=Path); p.add_argument('--model-output',type=Path)
     p.add_argument('--work',required=True,type=Path); p.add_argument('--upstream',type=Path,default=Path('..'))
-    p.add_argument('--language',default='all_zh'); p.add_argument('--minimum-ram-mb',type=int,default=6144)
+    p.add_argument('--language',default='auto'); p.add_argument('--minimum-ram-mb',type=int,default=6144)
     p.add_argument('--product-version', default='v3.2.0+0', help='User-visible product/conversion version')
     p.add_argument('--runtime-options',action='store_true',help='Mark option-aware graph ABI v1')
     p.add_argument('--reuse-export',action='store_true',help='Reuse t2s.pt/vits.pt/conditioning.safetensors in --work')

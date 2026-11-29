@@ -155,7 +155,10 @@ class MainActivity : ComponentActivity() {
             componentUrl = prefs.getString("pipeline_url_v2pp", null) ?: ComponentVersion.V2PP.defaultUrl,
             showFirstRun = savedInstanceState?.getBoolean(STATE_SHOW_FIRST_RUN)
                 ?: !ModelPackage.hasInstalledPipeline(this),
-            port = intent.getIntExtra("api_port", 9880).toString(),
+            port = intent.getIntExtra(
+                "api_port",
+                prefs.getInt(LocalOpenAiService.PREF_PORT, 9880),
+            ).toString(),
             models = readModelRecords(),
             appLanguage = AppLocale.selected(this),
             modelInfo = loaded?.let { "${it.name} / ${it.productVersion.ifBlank { it.version }} / ${it.sampleRate} Hz" }
@@ -188,7 +191,14 @@ class MainActivity : ComponentActivity() {
         setContent { GsvTheme { MainScreen() } }
         DebugAcceptanceRunner.launch(this, intent)
         if (hasExternalModelAccess()) scanExternalModels(silent = true)
-        if (intent.getBooleanExtra("start_api", false)) startApiServer()
+        if (
+            intent.getBooleanExtra("start_api", false) ||
+            (!intent.hasExtra("start_api") &&
+                prefs.getBoolean(LocalOpenAiService.PREF_ENABLED, false) &&
+                GsvRuntime.apiEndpoint == null)
+        ) {
+            startApiServer()
+        }
         if (!intent.hasExtra("qnn_product_model") && !intent.hasExtra("cpu_product_model")) {
             checkForUpdates(automatic = true)
         }

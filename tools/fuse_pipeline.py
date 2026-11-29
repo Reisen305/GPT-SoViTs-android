@@ -46,8 +46,8 @@ class AcousticPipeline(torch.nn.Module):
         generated = 1
         for idx in range(1, self.max_tokens + 1):
             y, xy_pos, last_token, k_cache, v_cache = self.t2s(
-                idx, top_k, y_len, y, xy_pos, k_cache, v_cache,
-                temperature, top_p, repetition_penalty
+                idx, top_k, temperature, top_p, repetition_penalty,
+                y_len, y, xy_pos, k_cache, v_cache,
             )
             generated = idx + 1
             if last_token == self.eos:
@@ -103,12 +103,33 @@ class AcousticPipeline(torch.nn.Module):
         )
 
 
+def validate_conditioning(conditioning: dict[str, torch.Tensor]) -> None:
+    """Reject conditioning whose reference transcript cannot match its reference audio."""
+    phones = conditioning["prompt_phone_ids"]
+    semantics = conditioning["prompt_semantic"]
+    bert = conditioning["prompt_bert"]
+    phone_count = int(phones.shape[-1])
+    semantic_count = int(semantics.shape[-1])
+    if int(bert.shape[0]) != phone_count:
+        raise SystemExit(
+            f"reference conditioning is inconsistent: {phone_count} phones but "
+            f"{int(bert.shape[0])} BERT rows"
+        )
+    if phone_count < 4 or semantic_count > phone_count * 8:
+        raise SystemExit(
+            "reference transcript does not match the reference audio: "
+            f"{semantic_count} semantic tokens vs {phone_count} phones. "
+            "Rebuild the conditioning with the reference language (--language auto)."
+        )
+
+
 def main() -> None:
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--artifacts',required=True,type=Path); p.add_argument('--output',required=True,type=Path)
     p.add_argument('--ssl',required=True,type=Path)
     a=p.parse_args(); root=a.artifacts.resolve()
     conditioning=load_file(root/'conditioning.safetensors',device='cpu')
+    validate_conditioning(conditioning)
     module=AcousticPipeline(
         torch.jit.load(root/'t2s.pt',map_location='cpu'),
         torch.jit.load(root/'vits.pt',map_location='cpu'),

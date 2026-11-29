@@ -5,12 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.ResultReceiver
+import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import java.io.File
+
+internal const val LOCAL_TTS_GATEWAY_PREFERENCES = "components"
 
 class LocalOpenAiService : Service() {
     private var server: LocalOpenAiServer? = null
@@ -28,6 +32,7 @@ class LocalOpenAiService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            gatewayPreferences().edit().putBoolean(PREF_ENABLED, false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -56,11 +61,19 @@ class LocalOpenAiService : Service() {
                     }
                 },
                 requestLock = GsvRuntime.engineLock,
+                onRequestStart = GsvRuntime::beginRequest,
+                onRequestFinish = GsvRuntime::endRequest,
+                debugVits = { runs -> GsvRuntime.engine.debugVits(runs) },
             ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
         }.onSuccess { running ->
             server = running
             GsvRuntime.apiEndpoint = running.endpoint
             GsvRuntime.apiError = null
+            gatewayPreferences().edit()
+                .putBoolean(PREF_ENABLED, true)
+                .putInt(PREF_PORT, port)
+                .apply()
+            ensureLocalModelLoaded()
             receiver?.send(RESULT_STARTED, android.os.Bundle().apply {
                 putString(EXTRA_ENDPOINT, running.endpoint)
             })
@@ -83,6 +96,26 @@ class LocalOpenAiService : Service() {
         GsvRuntime.releaseService()
         super.onDestroy()
     }
+
+    private fun ensureLocalModelLoaded() {
+        if (GsvRuntime.engine.isLoaded) return
+        Thread({
+            synchronized(GsvRuntime.engineLock) {
+                if (GsvRuntime.engine.isLoaded) return@synchronized
+                runCatching {
+                    val model = ModelPackage.openInstalled(this)
+                        ?: error("no installed local voice model")
+                    GsvRuntime.engine.load(model)
+                }.onSuccess {
+                    Log.i("GSV_BVOICE", "local fallback model loaded: ${GsvRuntime.engine.backendName}")
+                }.onFailure { error ->
+                    Log.w("GSV_BVOICE", "local fallback model unavailable: ${error.message}")
+                }
+            }
+        }, "gsv-local-model-load").start()
+    }
+
+    private fun gatewayPreferences() = getSharedPreferences(LOCAL_TTS_GATEWAY_PREFERENCES, Context.MODE_PRIVATE)
 
     private fun createNotificationChannel() {
         val manager = getSystemService(NotificationManager::class.java)
@@ -130,6 +163,8 @@ class LocalOpenAiService : Service() {
         const val RESULT_ERROR = 2
         private const val CHANNEL_ID = "openai-local-api"
         private const val NOTIFICATION_ID = 9880
+        internal const val PREF_ENABLED = "local_tts_gateway_enabled"
+        internal const val PREF_PORT = "local_tts_gateway_port"
 
         fun startIntent(context: Context, port: Int, receiver: ResultReceiver): Intent =
             Intent(context, LocalOpenAiService::class.java)
@@ -139,5 +174,23 @@ class LocalOpenAiService : Service() {
 
         fun stopIntent(context: Context): Intent =
             Intent(context, LocalOpenAiService::class.java).setAction(ACTION_STOP)
+    }
+}
+
+class LocalTtsBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val preferences = context.getSharedPreferences(LOCAL_TTS_GATEWAY_PREFERENCES, Context.MODE_PRIVATE)
+        if (!preferences.getBoolean(LocalOpenAiService.PREF_ENABLED, false)) return
+        val port = preferences.getInt(LocalOpenAiService.PREF_PORT, 5000)
+        runCatching {
+            context.startForegroundService(
+                Intent(context, LocalOpenAiService::class.java)
+                    .setAction(LocalOpenAiService.ACTION_START)
+                    .putExtra(LocalOpenAiService.EXTRA_PORT, port),
+            )
+        }.onFailure { error ->
+            Log.e("GSV_BVOICE", "could not start local TTS gateway after boot: ${error.message}")
+        }
     }
 }

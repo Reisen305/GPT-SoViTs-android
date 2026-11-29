@@ -9,7 +9,7 @@ val qnnRuntimeVersion = "2.48.0"
 
 android {
     namespace = "ai.gsv.mobile"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "ai.gsv.mobile"
@@ -48,7 +48,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
 }
 
 dependencies {
@@ -69,6 +73,7 @@ dependencies {
     // tools/build_qnn_htp_context.py instead of accepting ORT's older transitive default.
     implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.28.0")
     implementation("com.qualcomm.qti:qnn-runtime:$qnnRuntimeVersion")
+    implementation("com.google.ai.edge.litert:litert:2.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

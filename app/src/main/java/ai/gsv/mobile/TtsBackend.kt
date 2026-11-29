@@ -42,6 +42,7 @@ data class SynthesisRequest(
 interface ExecutionSession : Closeable {
     val displayName: String
     fun synthesize(request: SynthesisRequest, output: File): File
+    fun debugVits(runs: Int): String = "unsupported"
 }
 
 interface ExecutionBackend {
@@ -489,5 +490,8 @@ class TtsEngine(private val backends: List<ExecutionBackend>) : Closeable {
         request.reference?.let { requireSupportedLanguage(it.language, "reference_language") }
         return requireNotNull(session) { "no model is loaded" }.synthesize(request, output)
     }
+
+    fun debugVits(runs: Int): String =
+        requireNotNull(session) { "no model is loaded" }.debugVits(runs)
     override fun close() { session?.close(); session=null; loadedModel=null }
 }

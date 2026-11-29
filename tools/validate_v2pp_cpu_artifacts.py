@@ -10,9 +10,12 @@ from __future__ import annotations
 import argparse
 import gc
 import hashlib
+import importlib
 import json
+import linecache
 import os
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -186,17 +189,30 @@ def load_upstream_modules(
         value = str(path)
         if value not in sys.path:
             sys.path.insert(0, value)
+    i18n = importlib.import_module("tools.i18n.i18n")
+    i18n.I18N_JSON_DIR = str(upstream / "tools" / "i18n" / "locale")
     import export_torch_script
     from export_torch_script import T2SModel, VitsModel, get_raw_t2s_model
-    from stream_v2pro import ExportERes2NetV2, StepVitsModel, StreamT2SModel, init_sv_cn
+    from run_v2pp_export_compat import _compat_sample, compat_stream_source
+
+    export_torch_script.sample = torch.jit.script(_compat_sample)
+    stream_path = upstream / "GPT_SoVITS" / "stream_v2pro.py"
+    stream_source = compat_stream_source(stream_path)
+    linecache.cache[str(stream_path)] = (
+        len(stream_source), None, stream_source.splitlines(True), str(stream_path)
+    )
+    stream = types.ModuleType("stream_v2pro")
+    stream.__file__ = str(stream_path)
+    sys.modules[stream.__name__] = stream
+    exec(compile(stream_source, str(stream_path), "exec"), stream.__dict__)
 
     checkpoint = torch.load(gpt, map_location="cpu", weights_only=False)
-    source_t2s = StreamT2SModel(T2SModel(get_raw_t2s_model(checkpoint).float().eval())).eval()
+    source_t2s = stream.StreamT2SModel(T2SModel(get_raw_t2s_model(checkpoint).float().eval())).eval()
     if export_torch_script.sv_cn_model is None:
-        init_sv_cn("cpu", False)
-    source_vits = StepVitsModel(
+        stream.init_sv_cn("cpu", False)
+    source_vits = stream.StepVitsModel(
         VitsModel(sovits, "v2ProPlus", is_half=False, device="cpu").eval(),
-        ExportERes2NetV2(export_torch_script.sv_cn_model).eval(),
+        stream.ExportERes2NetV2(export_torch_script.sv_cn_model).eval(),
     ).eval()
     return source_t2s, source_vits
 
@@ -214,7 +230,10 @@ def validate_t2s(
     reference_bert = conditioning["prompt_bert"]
     text_phones = reference_phones[:, :8].clone()
     text_bert = reference_bert[:8].clone()
-    arguments = (prompts, reference_phones, text_phones, reference_bert, text_bert, 10)
+    arguments = (
+        prompts, reference_phones, text_phones, reference_bert, text_bert,
+        10, 1.0, 1.0, 1.35,
+    )
     with torch.inference_mode():
         torch.manual_seed(1234)
         expected_prefill = source.pre_infer(*clone_tree(arguments))
@@ -227,8 +246,8 @@ def validate_t2s(
             absolute_tolerance,
             relative_tolerance,
         )
-        expected_step_args = (1, 10, *clone_tree(expected_prefill))
-        actual_step_args = (1, 10, *clone_tree(actual_prefill))
+        expected_step_args = (1, 10, 1.0, 1.0, 1.35, *clone_tree(expected_prefill))
+        actual_step_args = (1, 10, 1.0, 1.0, 1.35, *clone_tree(actual_prefill))
         torch.manual_seed(4321)
         expected_step = source(*expected_step_args)
         torch.manual_seed(4321)
@@ -326,7 +345,7 @@ def synthesize_upstream(
     generated = 1
     for index in range(1, 1501):
         y, xy_pos, last_token, k_cache, v_cache = t2s(
-            index, 10, y_len, y, xy_pos, k_cache, v_cache, 1.0, 1.0, 1.35
+            index, 10, 1.0, 1.0, 1.35, y_len, y, xy_pos, k_cache, v_cache
         )
         generated = index + 1
         if last_token == 1024:

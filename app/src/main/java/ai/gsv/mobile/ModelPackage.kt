@@ -113,6 +113,18 @@ data class ModelPackage(
 
         fun hasInstalledPipeline(context: Context): Boolean = installedPipelineVersions(context).isNotEmpty()
 
+        fun openInstalled(context: Context): ModelPackage? {
+            val activeRoot = File(context.filesDir, "models/active")
+            if (File(activeRoot, "manifest.json").isFile) {
+                return openExtracted(activeRoot).copy(
+                    root = activeRoot,
+                    pipelineRoot = activeRoot,
+                    modelRoot = activeRoot,
+                )
+            }
+            return runCatching { openInstalledCpuPair(context) }.getOrNull()
+        }
+
         internal fun openInstalledCpuPair(context: Context): ModelPackage {
             val modelRoot = File(context.filesDir, "models/model")
             require(File(modelRoot, "manifest.json").isFile) { "no installed CPU voice model" }

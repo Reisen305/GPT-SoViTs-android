@@ -3,12 +3,19 @@ package ai.gsv.mobile
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Base64
 import java.util.UUID
+import java.util.logging.Logger
 
-/** Loopback-only OpenAI-compatible speech endpoint backed by the currently loaded artifact. */
+/** Loopback-only OpenAI and GSVI speech gateway backed by the computer or loaded artifact. */
 class LocalOpenAiServer(
     port: Int,
     private val outputDir: File,
@@ -19,12 +26,37 @@ class LocalOpenAiServer(
     private val requestLock: Any = Any(),
     private val decodeReferenceFile: (File, String, String, Int?) -> ReferenceInput =
         ReferenceAudioDecoder::decode,
+    private val upstreamBaseUrl: String = DEFAULT_COMPUTER_UPSTREAM,
+    private val onRequestStart: () -> Unit = {},
+    private val onRequestFinish: () -> Unit = {},
+    private val debugVits: (Int) -> String = { "unsupported" },
 ) : NanoHTTPD(LOOPBACK, port) {
     val endpoint: String = "http://$LOOPBACK:$port/v1"
 
-    override fun serve(session: IHTTPSession): Response = try {
+    override fun serve(session: IHTTPSession): Response {
+        val tracked = session.method == Method.POST &&
+            (session.uri == "/tts" || session.uri == "/v1/audio/speech")
+        if (tracked) onRequestStart()
+        var finishOnClose = false
+        return try {
+            val response = serveInternal(session)
+            finishOnClose = response.getData() is StreamingSentenceWav
+            response
+        } finally {
+            // Streaming responses keep the request alive until the client has
+            // consumed the whole WAV; the stream's close() calls onRequestFinish.
+            if (tracked && !finishOnClose) onRequestFinish()
+        }
+    }
+
+    private fun serveInternal(session: IHTTPSession): Response = try {
         when {
             session.method == Method.OPTIONS -> cors(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""))
+            session.method == Method.GET && session.uri == "/health" -> healthResponse()
+            session.method == Method.GET && session.uri == "/character_list" -> characterListResponse()
+            session.method == Method.GET && session.uri.startsWith("/debug/vits-bench") ->
+                newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, debugVits(session.parameters["runs"]?.firstOrNull()?.toIntOrNull() ?: 5))
+            session.method == Method.POST && session.uri == "/tts" -> gsvSpeechResponse(session)
             session.method == Method.GET && session.uri == "/v1/models" -> modelsResponse()
             session.method == Method.POST && session.uri == "/v1/audio/speech" -> speechResponse(session)
             session.uri.startsWith("/v1/") -> errorResponse(Response.Status.NOT_FOUND, "unknown endpoint ${session.uri}", "invalid_request_error")
@@ -40,9 +72,7 @@ class LocalOpenAiServer(
 
     private fun speechResponse(session: IHTTPSession): Response = synchronized(requestLock) {
         if (!isReady()) throw ModelUnavailableException("model is not loaded")
-        val bodyFiles = HashMap<String, String>()
-        session.parseBody(bodyFiles)
-        val body = bodyFiles["postData"] ?: throw IllegalArgumentException("request body is required")
+        val body = readJsonBody(session)
         val json = runCatching { JSONObject(body) }
             .getOrElse { throw IllegalArgumentException("request body must be valid JSON") }
         val input = json.optString("input").trim()
@@ -88,6 +118,209 @@ class LocalOpenAiServer(
             File("${output.path}.timing.json").delete()
             throw error
         }
+    }
+
+    private fun gsvSpeechResponse(session: IHTTPSession): Response {
+        val body = readJsonBody(session)
+        proxyComputerSpeech(body)?.let { return it }
+        val json = runCatching { JSONObject(body) }
+            .getOrElse { throw IllegalArgumentException("request body must be valid JSON") }
+        val text = sanitizeGsvText(json.optString("text"))
+        if (text.isEmpty()) {
+            val silent = silenceWav()
+            return cors(newFixedLengthResponse(Response.Status.OK, "audio/wav", ByteArrayInputStream(silent), silent.size.toLong())).apply {
+                addHeader("Content-Disposition", "inline; filename=tts.wav")
+                addHeader("X-GSV-Backend", "android-local")
+            }
+        }
+        awaitLocalReady()
+        val request = SynthesisRequest(
+            text = text,
+            language = localLanguage(json, text),
+            seed = 7L,
+            options = SynthesisOptions(
+                temperature = json.number("temperature", 0.6).toFloat(),
+                topP = json.number("top_p", 0.6).toFloat(),
+                topK = json.integer("top_k", 20),
+                repetitionPenalty = 1.35f,
+                speedFactor = json.number("speed_factor", 1.0).toFloat(),
+                sampleSteps = 32,
+            ),
+        )
+        outputDir.mkdirs()
+        val sentences = splitIntoSentences(text)
+        if (sentences.size == 1) {
+            // Single sentence: keep the original one-shot path (already fast enough).
+            val output = File(outputDir, "gsvi-${UUID.randomUUID()}.wav")
+            return try {
+                val result = synthesize(request, output)
+                val timing = File("${result.path}.timing.json")
+                val stream = object : FileInputStream(result) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            result.delete()
+                            timing.delete()
+                        }
+                    }
+                }
+                cors(newChunkedResponse(Response.Status.OK, "audio/wav", stream)).apply {
+                    addHeader("Content-Disposition", "inline; filename=tts.wav")
+                    addHeader("X-GSV-Backend", "android-local")
+                }
+            } catch (error: Throwable) {
+                output.delete()
+                File("${output.path}.timing.json").delete()
+                throw error
+            }
+        }
+        // Multiple sentences: stream each sentence as soon as it is synthesized,
+        // so BVoice receives audio well within its 60s read timeout.
+        val stream = StreamingSentenceWav(
+            sentences = sentences,
+            baseRequest = request,
+            outputDir = outputDir,
+            synthesize = synthesize,
+            onFinish = onRequestFinish,
+        )
+        return cors(newChunkedResponse(Response.Status.OK, "audio/wav", stream)).apply {
+            addHeader("Content-Disposition", "inline; filename=tts.wav")
+            addHeader("X-GSV-Backend", "android-local")
+        }
+    }
+
+    private fun awaitLocalReady() {
+        if (isReady()) return
+        val deadline = System.nanoTime() + LOCAL_READY_TIMEOUT_MILLIS * 1_000_000L
+        while (!isReady() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(100)
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw ModelUnavailableException("local model loading was interrupted")
+            }
+        }
+        if (!isReady()) {
+            throw ModelUnavailableException("computer unavailable and local model is not loaded")
+        }
+    }
+
+    private fun readJsonBody(session: IHTTPSession): String {
+        val length = session.headers["content-length"]?.toIntOrNull() ?: -1
+        require(length >= 0) { "request body is required" }
+        val bytes = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val count = session.inputStream.read(bytes, offset, length - offset)
+            require(count > 0) { "request body ended before Content-Length" }
+            offset += count
+        }
+        return bytes.toString(Charsets.UTF_8)
+    }
+
+    private fun proxyComputerSpeech(body: String): Response? {
+        if (upstreamBaseUrl.isBlank()) return null
+        val connection = URL("${upstreamBaseUrl.trimEnd('/')}/tts").openConnection() as HttpURLConnection
+        return try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 2_000
+            connection.readTimeout = 60_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "audio/wav")
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            connection.setFixedLengthStreamingMode(bytes.size)
+            connection.outputStream.use { it.write(bytes) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.use { it.readBytes() } ?: ByteArray(0)
+            if (status in 200..299 && isWav(response)) {
+                cors(newFixedLengthResponse(Response.Status.OK, "audio/wav", ByteArrayInputStream(response), response.size.toLong())).apply {
+                    addHeader("Content-Disposition", "inline; filename=tts.wav")
+                    addHeader("X-GSV-Backend", "computer")
+                }
+            } else {
+                LOGGER.warning("computer TTS unusable: HTTP $status, bytes=${response.size}")
+                null
+            }
+        } catch (error: Exception) {
+            LOGGER.warning("computer TTS unavailable: ${error.javaClass.simpleName}: ${error.message}")
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun sanitizeGsvText(source: String): String {
+        var text = MARKDOWN_LINK.replace(source) { it.groupValues[1] }
+        text = URL_PATTERN.replace(text, "")
+        text = text.replace("℃", "摄氏度").replace("℉", "华氏度")
+        text = EMOJI.replace(text, "")
+        text = LIST_MARKER.replace(text, "")
+        text = text.replace("**", "").replace("__", "")
+        text = text.replace(Regex("[ \\t]+"), " ")
+        return text.replace(Regex("[ \\t]*\\n\\s*"), "。")
+            .replace(Regex("。+"), "。")
+            .replace(Regex(" +([，。！？；：、])"), "$1")
+            .trim()
+    }
+
+    private fun localLanguage(json: JSONObject, text: String): String {
+        val requested = json.optString("text_language", "中文").lowercase()
+        if (requested in setOf("en", "english", "英文")) return "en"
+        val hasCjk = text.codePoints().anyMatch { value ->
+            value in 0x3400..0x9fff || value in 0x3040..0x30ff || value in 0xac00..0xd7af
+        }
+        val hasLatin = text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.LATIN }
+        return when {
+            hasCjk && hasLatin -> "auto"
+            hasCjk -> "zh"
+            else -> "en"
+        }
+    }
+
+    private fun healthResponse(): Response = jsonResponse(
+        Response.Status.OK,
+        JSONObject()
+            .put("status", "ok")
+            .put("ok", true)
+            .put("routing", "computer-first-android-fallback")
+            .put("computer_upstream", upstreamBaseUrl)
+            .put("local_ready", isReady())
+            .put("local_backend", backendName()),
+    )
+
+    private fun characterListResponse(): Response = jsonResponse(
+        Response.Status.OK,
+        JSONObject().put(
+            "Foxy",
+            JSONArray(listOf("default", "neutral", "question", "angry", "excited")),
+        ),
+    )
+
+    private fun isWav(bytes: ByteArray): Boolean =
+        bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE"
+
+    private fun silenceWav(): ByteArray {
+        val dataSize = 1_600 * 2
+        return ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(32_000)
+            putInt(32_000 * 2)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+            put(ByteArray(dataSize))
+        }.array()
     }
 
     private fun decodeReference(json: JSONObject): ReferenceInput? {
@@ -163,9 +396,198 @@ class LocalOpenAiServer(
 
     private class ModelUnavailableException(message: String) : IllegalStateException(message)
 
+    /** Split text into sentences short enough to synthesize within BVoice's read timeout. */
+    fun splitIntoSentences(text: String): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return listOf(trimmed)
+        val raw = Regex("(?<=[。！？；!?;])|\\n+").split(trimmed)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (raw.isEmpty()) return listOf(trimmed)
+        val result = mutableListOf<String>()
+        for (part in raw) {
+            if (part.length <= MAX_SENTENCE_CHARS) {
+                result.add(part)
+                continue
+            }
+            // Very long clause: split on commas, then hard-wrap by char count.
+            val clauses = Regex("(?<=[，,、])").split(part)
+            var buffer = ""
+            for (clause in clauses) {
+                if (buffer.isNotEmpty() && (buffer.length + clause.length) > MAX_SENTENCE_CHARS) {
+                    result.add(buffer)
+                    buffer = ""
+                }
+                if (clause.length > MAX_SENTENCE_CHARS) {
+                    for (chunk in clause.chunked(MAX_SENTENCE_CHARS)) result.add(chunk)
+                } else {
+                    buffer += clause
+                }
+            }
+            if (buffer.isNotEmpty()) result.add(buffer)
+        }
+        return result.ifEmpty { listOf(trimmed) }
+    }
+
+    /**
+     * Lazily synthesizes one sentence at a time and exposes the concatenated
+     * PCM as a single WAV stream. The WAV header is emitted once with a
+     * placeholder size (chunked transfer does not require an exact RIFF size).
+     */
+    private class StreamingSentenceWav(
+        private val sentences: List<String>,
+        private val baseRequest: SynthesisRequest,
+        private val outputDir: File,
+        private val synthesize: (SynthesisRequest, File) -> File,
+        private val onFinish: () -> Unit,
+    ) : InputStream() {
+        private var header: ByteArray? = null
+        private var headerPos = 0
+        private var pcm: ByteArray = ByteArray(0)
+        private var pcmPos = 0
+        private var sentenceIndex = 0
+        private var sampleRate = 32_000
+        private var chunkBytes = 0
+        private var finished = false
+        private var closed = false
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) == 1) one[0].toInt() and 0xFF else -1
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val wavHeader = header
+            if (wavHeader == null) {
+                // First read: synthesize first sentence, then emit the WAV header.
+                if (!advance()) return -1
+                val h = header ?: return -1
+                val count = minOf(length, h.size - headerPos)
+                System.arraycopy(h, headerPos, buffer, offset, count)
+                headerPos += count
+                return count
+            }
+            if (headerPos < wavHeader.size) {
+                val count = minOf(length, wavHeader.size - headerPos)
+                System.arraycopy(wavHeader, headerPos, buffer, offset, count)
+                headerPos += count
+                return count
+            }
+            if (pcmPos >= pcm.size) {
+                if (!advance()) return -1
+            }
+            val count = minOf(length, pcm.size - pcmPos)
+            System.arraycopy(pcm, pcmPos, buffer, offset, count)
+            pcmPos += count
+            return count
+        }
+
+        /** Returns false when no more PCM is available. */
+        private fun advance(): Boolean {
+            if (finished) return false
+            if (sentenceIndex >= sentences.size) {
+                finished = true
+                return false
+            }
+            val sentence = sentences[sentenceIndex++]
+            val output = File(outputDir, "gsvi-stream-${UUID.randomUUID()}.wav")
+            val result = try {
+                synthesize(
+                    baseRequest.copy(text = sentence, seed = 7L),
+                    output,
+                )
+            } catch (error: Throwable) {
+                output.delete()
+                File("${output.path}.timing.json").delete()
+                throw error
+            }
+            val wav = result.readBytes()
+            val timing = File("${result.path}.timing.json")
+            result.delete()
+            timing.delete()
+            val parsed = parseWav(wav)
+            sampleRate = parsed.first
+            val data = parsed.second
+            if (chunkBytes == 0) {
+                chunkBytes = data.size
+                header = wavHeader(chunkBytes * sentences.size, sampleRate)
+            }
+            val normalized = when {
+                data.size < chunkBytes -> data + ByteArray(chunkBytes - data.size)
+                data.size > chunkBytes -> data.copyOf(chunkBytes)
+                else -> data
+            }
+            pcm = normalized
+            pcmPos = 0
+            if (sentenceIndex >= sentences.size) finished = true
+            return normalized.isNotEmpty()
+        }
+
+        override fun close() {
+            if (closed) return
+            closed = true
+            finished = true
+            try {
+                super.close()
+            } finally {
+                onFinish()
+            }
+        }
+
+        private fun parseWav(wav: ByteArray): Pair<Int, ByteArray> {
+            require(wav.size >= 44 && String(wav, 0, 4, Charsets.US_ASCII) == "RIFF") {
+                "synthesized output is not a WAV"
+            }
+            var rate = 32_000
+            var dataOffset = 44
+            var dataSize = wav.size - 44
+            var pos = 12
+            while (pos + 8 <= wav.size) {
+                val id = String(wav, pos, 4, Charsets.US_ASCII)
+                val size = ByteBuffer.wrap(wav, pos + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (id == "fmt " && size >= 16) {
+                    rate = ByteBuffer.wrap(wav, pos + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                } else if (id == "data") {
+                    dataOffset = pos + 8
+                    dataSize = size.coerceAtMost(wav.size - dataOffset)
+                    break
+                }
+                pos += 8 + size + (size and 1)
+            }
+            return rate to wav.copyOfRange(dataOffset, dataOffset + dataSize)
+        }
+
+        private fun wavHeader(dataSize: Int, rate: Int): ByteArray =
+            ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(36 + dataSize)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1)
+                putShort(1)
+                putInt(rate)
+                putInt(rate * 2)
+                putShort(2)
+                putShort(16)
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(dataSize)
+            }.array()
+    }
+
     companion object {
-        private const val LOOPBACK = "127.0.0.1"
+        const val DEFAULT_COMPUTER_UPSTREAM = "http://192.168.31.90:5000"
+        // The root bridge owns 127.0.0.1 so other apps can reach this gateway on Android 17.
+        private const val LOOPBACK = "127.0.0.2"
+        private const val LOCAL_READY_TIMEOUT_MILLIS = 20_000L
+        internal const val MAX_SENTENCE_CHARS = 12
         private const val MAX_REFERENCE_BYTES = 50 * 1024 * 1024
         private const val MAX_REFERENCE_BASE64_CHARS = ((MAX_REFERENCE_BYTES + 2) / 3) * 4
+        private val LOGGER = Logger.getLogger(LocalOpenAiServer::class.java.name)
+        private val MARKDOWN_LINK = Regex("!?\\[([^\\]]*)\\]\\([^)]*\\)")
+        private val URL_PATTERN = Regex("https?://[^\\s<>()\\[\\]，。！？；：、]+", RegexOption.IGNORE_CASE)
+        private val EMOJI = Regex("[\\p{So}\\u2600-\\u27BF\\uFE0F\\u200D\\u20E3]+")
+        private val LIST_MARKER = Regex("(?m)^\\s*(?:[-*+•]|\\d+[.)、])\\s*")
     }
 }
