@@ -79,8 +79,8 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private val environment = Environment.create()
     private val t2sModel: CompiledModel
     private var vitsHandle: Long = 0L
+    private var t2sHandle: Long = 0L
     private val vitsAudio = FloatArray(102400)
-    private val t2sModule: Module
     private val bertModule: Module
     private val frontend: FullTextFrontend
     private val inputs: List<TensorBuffer>
@@ -101,7 +101,10 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             )
             inputs = t2sModel.createInputBuffers()
             outputs = t2sModel.createOutputBuffers()
-            t2sModule = Module.load(File(LitertVitsNpuBackend.root, "t2s_litert.pt").path)
+            t2sHandle = GsvVitsNative.nativeCreateT2s(
+                File(LitertVitsNpuBackend.root, "t2s_litert.pt").path,
+            )
+            require(t2sHandle != 0L) { "native T2S runner failed" }
             bertModule = Module.load(model.runtimeFile("runtime/bert.pt").path)
             frontend = FullTextFrontend(model.runtimeFile("runtime/frontend"))
             refer = readFloats(File(LitertVitsNpuBackend.root, "refer.bin"))
@@ -120,6 +123,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             require(promptSemantic.size == 196) { "bad prompt semantic size ${promptSemantic.size}" }
             warmUp()
         } catch (error: Throwable) {
+            if (t2sHandle != 0L) runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
             if (vitsHandle != 0L) runCatching { GsvVitsNative.nativeDestroy(vitsHandle) }
             runCatching { environment.close() }
             throw error
@@ -136,37 +140,20 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val valueFlat = outputs[2].readFloat()
 
         val options = SynthesisOptions()
-        var y = Tensor.fromBlob(
+        GsvVitsNative.nativeRunT2s(
+            t2sHandle,
             LongArray(promptSemantic.size + 1),
-            longArrayOf(1, (promptSemantic.size + 1).toLong()),
+            keyFlat,
+            valueFlat,
+            options.topK,
+            options.temperature,
+            options.topP,
+            options.repetitionPenalty,
+            maxSteps = 2,
+            eos = LITERT_EOS,
+            generated = IntArray(2),
         )
-        var xyPos = t2sModule.runMethod(
-            "token_position",
-            IValue.from(0L),
-            IValue.from(promptSemantic.size.toLong()),
-        ).toTensor()
-        var keyList = IValue.listFrom(*cacheTensors(keyFlat))
-        var valueList = IValue.listFrom(*cacheTensors(valueFlat))
-        repeat(2) { idx ->
-            val tuple = t2sModule.runMethod(
-                "forward",
-                IValue.from((idx + 1).toLong()),
-                IValue.from(options.topK.toLong()),
-                IValue.from(options.temperature.toDouble()),
-                IValue.from(options.topP.toDouble()),
-                IValue.from(options.repetitionPenalty.toDouble()),
-                IValue.from(promptSemantic.size.toLong()),
-                IValue.from(y),
-                IValue.from(xyPos),
-                keyList,
-                valueList,
-            ).toTuple()
-            y = tuple[0].toTensor()
-            xyPos = tuple[1].toTensor()
-            keyList = tuple[3]
-            valueList = tuple[4]
-        }
-        Log.i("GSV_LITERT", "T2S warm-up OK (LiteRT + 2 TorchScript steps)")
+        Log.i("GSV_LITERT", "T2S warm-up OK (LiteRT + 2 native steps)")
     }
 
     override fun synthesize(request: SynthesisRequest, output: File): File {
@@ -336,59 +323,28 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             promptSemantic.copyInto(it)
             it[it.lastIndex] = firstToken.toLong()
         }
-        var y = Tensor.fromBlob(yValues, longArrayOf(1, yValues.size.toLong()))
-        var xyPos = t2sModule.runMethod(
-            "token_position",
-            IValue.from(firstToken.toLong()),
-            IValue.from(promptSemantic.size.toLong()),
-        ).toTensor()
-        var keyList = IValue.listFrom(*cacheTensors(keyFlat))
-        var valueList = IValue.listFrom(*cacheTensors(valueFlat))
-
+        val generated = IntArray(LITERT_MAX_SEMANTICS)
         val semantics = TimingContext.measure("t2s.steps") {
-            val generated = ArrayList<Int>()
             val stepsStart = System.currentTimeMillis()
-            var maxStepMs = 0L
-            var slowSteps = 0
-            for (idx in 1..LITERT_MAX_SEMANTICS) {
-                val stepStart = System.currentTimeMillis()
-                val tuple = t2sModule.runMethod(
-                    "forward",
-                    IValue.from(idx.toLong()),
-                    IValue.from(request.options.topK.toLong()),
-                    IValue.from(request.options.temperature.toDouble()),
-                    IValue.from(request.options.topP.toDouble()),
-                    IValue.from(request.options.repetitionPenalty.toDouble()),
-                    IValue.from(promptSemantic.size.toLong()),
-                    IValue.from(y),
-                    IValue.from(xyPos),
-                    keyList,
-                    valueList,
-                ).toTuple()
-                val stepMs = System.currentTimeMillis() - stepStart
-                if (stepMs > maxStepMs) maxStepMs = stepMs
-                if (stepMs >= 1000L) {
-                    slowSteps++
-                    Log.w("GSV_T2S", "slow_step output=$index idx=$idx step_ms=$stepMs")
-                }
-                y = tuple[0].toTensor()
-                xyPos = tuple[1].toTensor()
-                val lastToken = tuple[2].toLong().toInt()
-                keyList = tuple[3]
-                valueList = tuple[4]
-                if (lastToken == LITERT_EOS) break
-                generated += lastToken
-                InferenceProgressBus.report(generated.size, LITERT_MAX_SEMANTICS)
-            }
-            val stepsMs = System.currentTimeMillis() - stepsStart
-            Log.i(
-                "GSV_T2S",
-                "steps=${generated.size} total_ms=$stepsMs avg_ms=${
-                    if (generated.isEmpty()) 0 else stepsMs / generated.size
-                } max_step_ms=$maxStepMs slow_steps=$slowSteps output=$index",
+            val count = GsvVitsNative.nativeRunT2s(
+                t2sHandle,
+                yValues,
+                keyFlat,
+                valueFlat,
+                request.options.topK,
+                request.options.temperature,
+                request.options.topP,
+                request.options.repetitionPenalty,
+                LITERT_MAX_SEMANTICS,
+                LITERT_EOS,
+                generated,
             )
-            if (generated.isEmpty()) generated += 0
-            generated
+            val stepsMs = System.currentTimeMillis() - stepsStart
+            Log.i("GSV_T2S", "native_steps=$count total_ms=$stepsMs output=$index")
+            InferenceProgressBus.report(count, LITERT_MAX_SEMANTICS)
+            val result = generated.copyOfRange(0, count).toMutableList()
+            if (result.isEmpty()) result += 0
+            result
         }
 
         val textPadded = IntArray(48)
@@ -437,22 +393,17 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         outputs.forEach { it.close() }
         inputs.forEach { it.close() }
         t2sModel.close()
-        runCatching { t2sModule.destroy() }
         runCatching { bertModule.destroy() }
         runCatching { frontend.close() }
+        if (t2sHandle != 0L) {
+            runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
+            t2sHandle = 0L
+        }
         if (vitsHandle != 0L) {
             runCatching { GsvVitsNative.nativeDestroy(vitsHandle) }
             vitsHandle = 0L
         }
         environment.close()
-    }
-
-    private fun cacheTensors(flat: FloatArray): Array<Tensor> = Array(LITERT_LAYERS) { layer ->
-        val start = layer * LITERT_COMPACT_LENGTH * LITERT_HIDDEN
-        Tensor.fromBlob(
-            flat.copyOfRange(start, start + LITERT_COMPACT_LENGTH * LITERT_HIDDEN),
-            longArrayOf(1, LITERT_COMPACT_LENGTH.toLong(), LITERT_HIDDEN.toLong()),
-        )
     }
 
     private fun sampleToken(

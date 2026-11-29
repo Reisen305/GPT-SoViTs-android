@@ -26,5 +26,22 @@ object GsvVitsNative {
         mask: FloatArray,
     ): Long
 
+    external fun nativeCreateT2s(modulePath: String): Long
+    external fun nativeRunT2s(
+        handle: Long,
+        y: LongArray,
+        keyFlat: FloatArray,
+        valueFlat: FloatArray,
+        topK: Int,
+        temperature: Float,
+        topP: Float,
+        repetitionPenalty: Float,
+        maxSteps: Int,
+        eos: Int,
+        generated: IntArray,
+    ): Int
+
+    external fun nativeDestroyT2s(handle: Long)
+
     external fun nativeDestroy(handle: Long)
 }
