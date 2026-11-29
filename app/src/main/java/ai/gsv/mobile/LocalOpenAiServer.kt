@@ -400,37 +400,71 @@ class LocalOpenAiServer(
 
     private class ModelUnavailableException(message: String) : IllegalStateException(message)
 
-    /** Split text into sentences short enough to synthesize within BVoice's read timeout. */
+    /** Split text into sentences at natural punctuation boundaries.
+     *
+     * Fixes two bugs in the old 12-char hard-wrap:
+     *  - terminal punctuation was emitted as a standalone 1-char sentence
+     *    (producing an empty audio segment);
+     *  - comma clauses were split mid-phrase.
+     * Terminal punctuation is allowed to ride along with its sentence
+     * (MAX + 1 chars), and adjacent comma clauses are merged only when the
+     * whole clause fits. Only an over-long unpunctuated run is hard-wrapped.
+     */
     fun splitIntoSentences(text: String): List<String> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return listOf(trimmed)
+        val sentenceEnd = "。！？；!?;"
+        val clauseEnd = "，,、"
         val raw = Regex("(?<=[。！？；!?;])|\\n+").split(trimmed)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (raw.isEmpty()) return listOf(trimmed)
         val result = mutableListOf<String>()
         for (part in raw) {
-            if (part.length <= MAX_SENTENCE_CHARS) {
+            // Terminal punctuation may exceed MAX by one char.
+            val core = part.trimEnd(*sentenceEnd.toCharArray())
+            val punctuation = part.substring(core.length)
+            val limit = MAX_SENTENCE_CHARS + punctuation.length
+            if (part.length <= limit) {
                 result.add(part)
                 continue
             }
-            // Very long clause: split on commas, then hard-wrap by char count.
+            // Split on comma boundaries; keep each clause intact and merge
+            // neighbours only when the combined length still fits.
             val clauses = Regex("(?<=[，,、])").split(part)
+                .map { it.trim() }.filter { it.isNotEmpty() }
             var buffer = ""
             for (clause in clauses) {
-                if (buffer.isNotEmpty() && (buffer.length + clause.length) > MAX_SENTENCE_CHARS) {
-                    result.add(buffer)
-                    buffer = ""
-                }
+                // A single clause longer than MAX (unpunctuated run) must be
+                // hard-wrapped; use even chunks so no tiny tail fragment remains.
                 if (clause.length > MAX_SENTENCE_CHARS) {
-                    for (chunk in clause.chunked(MAX_SENTENCE_CHARS)) result.add(chunk)
-                } else {
+                    if (buffer.isNotEmpty()) { result.add(buffer); buffer = "" }
+                    val n = (clause.length + MAX_SENTENCE_CHARS - 1) / MAX_SENTENCE_CHARS
+                    val size = (clause.length + n - 1) / n
+                    for (chunk in clause.chunked(size)) result.add(chunk)
+                    continue
+                }
+                if (buffer.isEmpty()) {
+                    buffer = clause
+                } else if (buffer.length + clause.length <= MAX_SENTENCE_CHARS) {
                     buffer += clause
+                } else {
+                    result.add(buffer)
+                    buffer = clause
                 }
             }
             if (buffer.isNotEmpty()) result.add(buffer)
         }
-        return result.ifEmpty { listOf(trimmed) }
+        // Merge any orphan punctuation fragment back into the previous sentence.
+        val merged = mutableListOf<String>()
+        for (seg in result) {
+            if (seg.length == 1 && (seg[0] in sentenceEnd || seg[0] in clauseEnd) && merged.isNotEmpty()) {
+                merged[merged.lastIndex] += seg
+            } else {
+                merged.add(seg)
+            }
+        }
+        return merged.ifEmpty { listOf(trimmed) }
     }
 
     /**
@@ -641,7 +675,7 @@ class LocalOpenAiServer(
         // The root bridge owns 127.0.0.1 so other apps can reach this gateway on Android 17.
         private const val LOOPBACK = "127.0.0.2"
         private const val LOCAL_READY_TIMEOUT_MILLIS = 20_000L
-        internal const val MAX_SENTENCE_CHARS = 12
+        internal const val MAX_SENTENCE_CHARS = 24
         private const val MAX_REFERENCE_BYTES = 50 * 1024 * 1024
         private const val MAX_REFERENCE_BASE64_CHARS = ((MAX_REFERENCE_BYTES + 2) / 3) * 4
         private val LOGGER = Logger.getLogger(LocalOpenAiServer::class.java.name)

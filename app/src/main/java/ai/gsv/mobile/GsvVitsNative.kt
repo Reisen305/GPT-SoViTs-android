@@ -13,6 +13,7 @@ object GsvVitsNative {
         refer: FloatArray,
         sv: FloatArray,
         mask: FloatArray,
+        semanticMask: FloatArray,
         output: FloatArray,
     )
 

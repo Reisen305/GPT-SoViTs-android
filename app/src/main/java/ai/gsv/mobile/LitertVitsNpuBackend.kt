@@ -24,8 +24,8 @@ private const val LITERT_LAYERS = 24
 private const val LITERT_HIDDEN = 512
 private const val LITERT_COMPACT_LENGTH = 406
 private const val LITERT_EOS = 1024
-private const val LITERT_MAX_SEMANTICS = 80
-private const val LITERT_SAMPLES_PER_SEMANTIC = 102400 / LITERT_MAX_SEMANTICS
+private const val LITERT_MAX_SEMANTICS = 160
+private const val LITERT_SAMPLES_PER_SEMANTIC = 204800 / LITERT_MAX_SEMANTICS
 private const val LITERT_SEMANTIC_TAIL_TOKENS = 8
 
 private data class T2sOutput(
@@ -82,7 +82,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private val t2sModel: CompiledModel
     private var vitsHandle: Long = 0L
     private var t2sHandle: Long = 0L
-    private val vitsAudio = FloatArray(102400)
+    private val vitsAudio = FloatArray(204800)
     private val bertModule: Module
     private val frontend: FullTextFrontend
     private val inputs: List<TensorBuffer>
@@ -355,10 +355,13 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     }
 
     private fun runVits(semantics: IntArray, textPadded: IntArray): FloatArray {
-        val semanticPadded = IntArray(80)
-        semantics.take(80).forEachIndexed { index, value -> semanticPadded[index] = value }
+        val semanticPadded = IntArray(160) { 0 }
+        semantics.take(160).forEachIndexed { index, value -> semanticPadded[index] = value }
+        // semantic padding mask：真实 token 位置=1，补0位置=0。
+        // 基线5输入模型会忽略此参数（JNI 按输入数量判断）。
+        val semanticMask = FloatArray(160) { index -> if (index < semantics.size) 1f else 0f }
         val refMask = FloatArray(392) { 1f }
-        val audio = FloatArray(102400)
+        val audio = FloatArray(204800)
         GsvVitsNative.nativeRun(
             vitsHandle,
             semanticPadded,
@@ -366,6 +369,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             refer,
             speakerEmbedding,
             refMask,
+            semanticMask,
             audio,
         )
         val usefulSamples = minOf(
@@ -386,10 +390,11 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val semantic = IntArray(80) { (it * 13 + 7) % 1024 }
         val text = IntArray(48) { (it * 7 + 3) % 100 }
         val refMask = FloatArray(392) { 1f }
+        val semMask = FloatArray(80) { 1f }
         val durations = ArrayList<Long>(runs)
         repeat(maxOf(1, minOf(runs, 20))) {
             val start = System.currentTimeMillis()
-            GsvVitsNative.nativeRun(vitsHandle, semantic, text, refer, speakerEmbedding, refMask, vitsAudio)
+            GsvVitsNative.nativeRun(vitsHandle, semantic, text, refer, speakerEmbedding, refMask, semMask, vitsAudio)
             durations += System.currentTimeMillis() - start
         }
         return durations.joinToString(",")

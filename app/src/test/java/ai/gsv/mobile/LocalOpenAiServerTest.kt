@@ -192,7 +192,7 @@ class LocalOpenAiServerTest {
         // Two sanitized sentences are streamed as one WAV (single header + concatenated PCM).
         val sentences = server!!.splitIntoSentences("明天北京最高气温15摄氏度。看看故宫和昆明湖。")
         assertTrue(sentences.size >= 2)
-        assertTrue(sentences.all { it.length <= 12 })
+        assertTrue(sentences.all { it.length <= 25 })
         assertEquals(44 + 8 * sentences.size, response.body.size)
         assertEquals(0, java.nio.ByteBuffer.wrap(response.body, 40, 4)
             .order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
