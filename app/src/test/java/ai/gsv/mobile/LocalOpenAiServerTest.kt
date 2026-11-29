@@ -194,6 +194,8 @@ class LocalOpenAiServerTest {
         assertTrue(sentences.size >= 2)
         assertTrue(sentences.all { it.length <= 12 })
         assertEquals(44 + 8 * sentences.size, response.body.size)
+        assertEquals(0, java.nio.ByteBuffer.wrap(response.body, 40, 4)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
         assertEquals(sentences.last(), captured?.text)
         assertEquals("zh", captured?.language)
     }
@@ -230,6 +232,47 @@ class LocalOpenAiServerTest {
         val sentences = requireNotNull(server).splitIntoSentences(text)
         assertEquals(sentences, synchronized(completed) { completed.toList() })
         assertEquals(44 + 8 * sentences.size, response.body.size)
+    }
+
+    @Test
+    fun gsvRequestStreamsVariableLengthSentencesWithoutTrimming() {
+        val sentenceLengths = listOf(8, 16, 4)
+        val completed = mutableListOf<String>()
+        startServer(
+            isReady = { true },
+            synthesize = { _, _ -> error("serial synthesis must not be used") },
+            synthesizeBatch = { requests, outputs, onResult, _ ->
+                requests.forEachIndexed { index, request ->
+                    val pcm = ByteArray(sentenceLengths[index % sentenceLengths.size]) {
+                        (index * 16 + it).toByte()
+                    }
+                    outputs[index].writeBytes(wavOf(pcm))
+                    synchronized(completed) { completed += request.text }
+                    onResult(index, outputs[index])
+                }
+                outputs
+            },
+        )
+
+        val text = "第一句比较长一些。第二句。第三句中等长度。"
+        val response = post(
+            "/tts",
+            JSONObject()
+                .put("text", text)
+                .put("text_language", "多语种混合"),
+        )
+
+        assertEquals(200, response.status)
+        val sentences = requireNotNull(server).splitIntoSentences(text)
+        assertEquals(3, sentences.size)
+        assertEquals(sentences, synchronized(completed) { completed.toList() })
+        assertEquals(44 + sentenceLengths.sum(), response.body.size)
+        var offset = 44
+        sentenceLengths.forEachIndexed { index, size ->
+            val expected = ByteArray(size) { (index * 16 + it).toByte() }
+            assertArrayEquals(expected, response.body.copyOfRange(offset, offset + size))
+            offset += size
+        }
     }
 
     @Test
@@ -419,8 +462,9 @@ class LocalOpenAiServerTest {
         return upstream.listeningPort
     }
 
-    private fun fakeWav(): ByteArray {
-        val pcm = ByteArray(8) { (it * 100).toByte() }
+    private fun fakeWav(): ByteArray = wavOf(ByteArray(8) { (it * 100).toByte() })
+
+    private fun wavOf(pcm: ByteArray): ByteArray {
         val buffer = java.nio.ByteBuffer.allocate(44 + pcm.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
         buffer.putInt(36 + pcm.size)

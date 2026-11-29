@@ -437,6 +437,11 @@ class LocalOpenAiServer(
      * Exposes the concatenated PCM as a single WAV stream. With a batch callback
      * the backend overlaps T2S/VITS across sentences and results are emitted in
      * sentence order; without it the previous lazy serial path is preserved.
+     *
+     * Each sentence is emitted at its natural PCM length. The streaming WAV header
+     * declares data size 0 (unknown up front); BVoice's StreamingWavDecoder ignores
+     * the declared size and consumes raw PCM until EOF, so no padding or truncation
+     * is needed.
      */
     private class StreamingSentenceWav(
         private val sentences: List<String>,
@@ -454,7 +459,6 @@ class LocalOpenAiServer(
         private var pcmPos = 0
         private var sentenceIndex = 0
         private var sampleRate = 32_000
-        private var chunkBytes = 0
         private var finished = false
         private var closed = false
 
@@ -513,19 +517,11 @@ class LocalOpenAiServer(
             val parsed = parseWav(wav)
             sampleRate = parsed.first
             val data = parsed.second
-            if (chunkBytes == 0) {
-                chunkBytes = data.size
-                header = wavHeader(chunkBytes * sentences.size, sampleRate)
-            }
-            val normalized = when {
-                data.size < chunkBytes -> data + ByteArray(chunkBytes - data.size)
-                data.size > chunkBytes -> data.copyOf(chunkBytes)
-                else -> data
-            }
-            pcm = normalized
+            if (header == null) header = wavHeader(0, sampleRate)
+            pcm = data
             pcmPos = 0
             if (sentenceIndex >= sentences.size) finished = true
-            return normalized.isNotEmpty()
+            return data.isNotEmpty()
         }
 
         private fun synthesizeOne(index: Int): ByteArray {
