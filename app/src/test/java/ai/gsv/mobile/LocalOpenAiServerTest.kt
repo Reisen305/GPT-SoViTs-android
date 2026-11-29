@@ -199,6 +199,40 @@ class LocalOpenAiServerTest {
     }
 
     @Test
+    fun gsvRequestUsesBatchPipelineAndKeepsSentenceOrder() {
+        val wav = fakeWav()
+        val completed = mutableListOf<String>()
+        var batchCalls = 0
+        startServer(
+            isReady = { true },
+            synthesize = { _, _ -> error("serial synthesis must not be used") },
+            synthesizeBatch = { requests, outputs, onResult, _ ->
+                batchCalls++
+                requests.forEachIndexed { index, request ->
+                    outputs[index].writeBytes(wav)
+                    synchronized(completed) { completed += request.text }
+                    onResult(index, outputs[index])
+                }
+                outputs
+            },
+        )
+
+        val text = "明天北京最高气温15摄氏度。看看故宫和昆明湖。"
+        val response = post(
+            "/tts",
+            JSONObject()
+                .put("text", text)
+                .put("text_language", "多语种混合"),
+        )
+
+        assertEquals(200, response.status)
+        assertEquals(1, batchCalls)
+        val sentences = requireNotNull(server).splitIntoSentences(text)
+        assertEquals(sentences, synchronized(completed) { completed.toList() })
+        assertEquals(44 + 8 * sentences.size, response.body.size)
+    }
+
+    @Test
     fun gsvRequestWaitsForLocalModelBeforeFallback() {
         val ready = AtomicBoolean(false)
         val wav = fakeWav()
@@ -308,6 +342,7 @@ class LocalOpenAiServerTest {
         exactSamples: () -> Int? = { null },
         requestLock: Any = Any(),
         synthesize: (SynthesisRequest, File) -> File,
+        synthesizeBatch: ((List<SynthesisRequest>, List<File>, (Int, File) -> Unit, () -> Boolean) -> List<File>)? = null,
         decodeReference: (File, String, String, Int?) -> ReferenceInput = { _, _, _, _ ->
             error("reference decoder must not be called")
         },
@@ -323,6 +358,7 @@ class LocalOpenAiServerTest {
             backendName = { "QNN HTP (test)" },
             referenceExactPcm16kSamples = exactSamples,
             synthesize = synthesize,
+            synthesizeBatch = synthesizeBatch,
             requestLock = requestLock,
             decodeReferenceFile = decodeReference,
             upstreamBaseUrl = upstreamBaseUrl,

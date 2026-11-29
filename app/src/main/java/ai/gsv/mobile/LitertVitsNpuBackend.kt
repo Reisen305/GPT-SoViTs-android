@@ -12,6 +12,9 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -22,6 +25,20 @@ private const val LITERT_HIDDEN = 512
 private const val LITERT_COMPACT_LENGTH = 406
 private const val LITERT_EOS = 1024
 private const val LITERT_MAX_SEMANTICS = 80
+
+private data class T2sOutput(
+    val index: Int,
+    val output: File,
+    val semantics: IntArray,
+    val textPadded: IntArray,
+    val trace: TimingTrace,
+)
+
+private sealed interface T2sEvent {
+    data class Item(val value: T2sOutput) : T2sEvent
+    object Done : T2sEvent
+    data class Failed(val error: Throwable) : T2sEvent
+}
 
 private inline fun <T> Module.useModule(block: (Module) -> T): T = try {
     block(this)
@@ -121,137 +138,243 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     override fun synthesize(request: SynthesisRequest, output: File): File {
         val trace = TimingTrace("synthesis.litert.t2s", output)
         return try {
+            val prepared = runT2s(0, request, output, trace)
+            val audio = TimingContext.with(trace) {
+                TimingContext.measure("vits.npu") {
+                    runVits(prepared.semantics, prepared.textPadded)
+                }
+            }
             TimingContext.with(trace) {
-                require(request.text.isNotBlank()) { "text must not be empty" }
-                requireOptions(model, request.options, request.seed)
-                requireReferenceInput(model, request.reference)
-
-                val prepared = TimingContext.measure("frontend.prepare") {
-                    frontend.prepare(request.text, request.language)
-                }
-                val bertFeatures = TimingContext.measure("bert.inference") {
-                    val features = FloatArray(prepared.phoneIds.size * 1024)
-                    prepared.bertSpans.forEach { span ->
-                        val shape = longArrayOf(1, span.tokenIds.size.toLong())
-                        val result = bertModule.forward(
-                            IValue.from(Tensor.fromBlob(span.tokenIds, shape)),
-                            IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 1L }, shape)),
-                            IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 0L }, shape)),
-                            IValue.from(Tensor.fromBlob(span.word2ph, longArrayOf(span.word2ph.size.toLong()))),
-                        ).toTensor().dataAsFloatArray
-                        require(result.size == span.phoneCount * 1024) { "BERT output size mismatch" }
-                        result.copyInto(features, span.phoneOffset * 1024)
-                    }
-                    features
-                }
-
-                val phoneLength = minOf(prepared.phoneIds.size, LITERT_PHONE_CAPACITY)
-                require(phoneLength > 0) { "empty phone sequence" }
-                val phoneIds = LongArray(LITERT_PHONE_CAPACITY)
-                prepared.phoneIds.copyInto(phoneIds, 0, 0, phoneLength)
-                val phoneIdsInt = IntArray(LITERT_PHONE_CAPACITY) { phoneIds[it].toInt() }
-                val textValid = FloatArray(LITERT_PHONE_CAPACITY) { if (it < phoneLength) 1f else 0f }
-                val bertPadded = FloatArray(LITERT_PHONE_CAPACITY * 1024)
-                bertFeatures.copyInto(bertPadded, 0, 0, minOf(bertFeatures.size, bertPadded.size))
-
-                val logits = TimingContext.measure("t2s.prefill.litert") {
-                    inputs[0].writeInt(phoneIdsInt)
-                    inputs[1].writeFloat(bertPadded)
-                    inputs[2].writeFloat(textValid)
-                    t2sModel.run(inputs, outputs)
-                    outputs[0].readFloat()
-                }
-                val keyFlat = outputs[1].readFloat()
-                val valueFlat = outputs[2].readFloat()
-                require(keyFlat.size == LITERT_LAYERS * LITERT_COMPACT_LENGTH * LITERT_HIDDEN)
-
-                val firstToken = sampleToken(
-                    logits.copyOfRange(0, logits.size - 1),
-                    promptSemantic,
-                    request.options,
-                    request.seed,
-                    excludeEos = true,
-                )
-                val yValues = LongArray(promptSemantic.size + 1).also {
-                    promptSemantic.copyInto(it)
-                    it[it.lastIndex] = firstToken.toLong()
-                }
-                var y = Tensor.fromBlob(yValues, longArrayOf(1, yValues.size.toLong()))
-                var xyPos = t2sModule.runMethod(
-                    "token_position",
-                    IValue.from(firstToken.toLong()),
-                    IValue.from(promptSemantic.size.toLong()),
-                ).toTensor()
-                var keyList = IValue.listFrom(*cacheTensors(keyFlat))
-                var valueList = IValue.listFrom(*cacheTensors(valueFlat))
-
-                val semantics = TimingContext.measure("t2s.steps") {
-                    val generated = ArrayList<Int>()
-                    val stepsStart = System.currentTimeMillis()
-                    for (idx in 1..LITERT_MAX_SEMANTICS) {
-                        val tuple = t2sModule.runMethod(
-                            "forward",
-                            IValue.from(idx.toLong()),
-                            IValue.from(request.options.topK.toLong()),
-                            IValue.from(request.options.temperature.toDouble()),
-                            IValue.from(request.options.topP.toDouble()),
-                            IValue.from(request.options.repetitionPenalty.toDouble()),
-                            IValue.from(promptSemantic.size.toLong()),
-                            IValue.from(y),
-                            IValue.from(xyPos),
-                            keyList,
-                            valueList,
-                        ).toTuple()
-                        y = tuple[0].toTensor()
-                        xyPos = tuple[1].toTensor()
-                        val lastToken = tuple[2].toLong().toInt()
-                        keyList = tuple[3]
-                        valueList = tuple[4]
-                        if (lastToken == LITERT_EOS) break
-                        generated += lastToken
-                        InferenceProgressBus.report(generated.size, LITERT_MAX_SEMANTICS)
-                    }
-                    val stepsMs = System.currentTimeMillis() - stepsStart
-                    Log.i(
-                        "GSV_T2S",
-                        "steps=${generated.size} total_ms=$stepsMs avg_ms=${
-                            if (generated.isEmpty()) 0 else stepsMs / generated.size
-                        }",
-                    )
-                    if (generated.isEmpty()) generated += 0
-                    generated
-                }
-
-                val audio = TimingContext.measure("vits.npu") {
-                    val semanticPadded = IntArray(80)
-                    semantics.take(80).forEachIndexed { index, value -> semanticPadded[index] = value }
-                    val textPadded = IntArray(48)
-                    phoneIds.take(48).forEachIndexed { index, value -> textPadded[index] = value.toInt() }
-                    val refMask = FloatArray(392) { 1f }
-
-                    GsvVitsNative.nativeRun(
-                        vitsHandle,
-                        semanticPadded,
-                        textPadded,
-                        refer,
-                        speakerEmbedding,
-                        refMask,
-                        vitsAudio,
-                    )
-                    vitsAudio
-                }
-                TimingContext.measure("pcm.wav") {
-                    val pcm = ShortArray(audio.size) { index ->
-                        (audio[index].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                    }
-                    writeWav(output, pcm, 32000)
-                }
-                output
-            }.also { trace.finish(true) }
+                TimingContext.measure("pcm.wav") { writePcmWav(output, audio) }
+            }
+            trace.finish(true)
+            output
         } catch (error: Throwable) {
             trace.finish(false, error)
             throw error
         }
+    }
+
+    override fun synthesizeBatch(
+        requests: List<SynthesisRequest>,
+        outputs: List<File>,
+        onResult: (Int, File) -> Unit,
+        shouldStop: () -> Boolean,
+    ): List<File> {
+        require(requests.size == outputs.size) { "requests/outputs size mismatch" }
+        if (requests.isEmpty()) return emptyList()
+        if (requests.size == 1) {
+            val result = synthesize(requests[0], outputs[0])
+            onResult(0, result)
+            return listOf(result)
+        }
+
+        // Capacity 1 lets T2S start sentence i+1 while VITS is still rendering i.
+        val semanticQueue = ArrayBlockingQueue<T2sEvent>(1)
+        val failure = AtomicReference<Throwable?>(null)
+        val t2sExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "gsv-t2s-worker") }
+        val vitsExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "gsv-vits-worker") }
+
+        val t2sFuture = t2sExecutor.submit {
+            try {
+                for ((index, request) in requests.withIndex()) {
+                    if (shouldStop()) break
+                    val trace = TimingTrace("synthesis.litert.t2s", outputs[index])
+                    val prepared = runT2s(index, request, outputs[index], trace)
+                    semanticQueue.put(T2sEvent.Item(prepared))
+                }
+                semanticQueue.put(T2sEvent.Done)
+            } catch (error: Throwable) {
+                if (error is InterruptedException) Thread.currentThread().interrupt()
+                semanticQueue.offer(T2sEvent.Failed(error))
+            }
+        }
+
+        val vitsFuture = vitsExecutor.submit {
+            try {
+                while (true) {
+                    when (val event = semanticQueue.take()) {
+                        T2sEvent.Done -> break
+                        is T2sEvent.Failed -> {
+                            failure.compareAndSet(null, event.error)
+                            break
+                        }
+                        is T2sEvent.Item -> {
+                            val item = event.value
+                            if (shouldStop()) {
+                                item.trace.finish(true)
+                                continue
+                            }
+                            try {
+                                val audio = TimingContext.with(item.trace) {
+                                    TimingContext.measure("vits.npu") {
+                                        runVits(item.semantics, item.textPadded)
+                                    }
+                                }
+                                TimingContext.with(item.trace) {
+                                    TimingContext.measure("pcm.wav") {
+                                        writePcmWav(item.output, audio)
+                                    }
+                                }
+                                item.trace.finish(true)
+                                onResult(item.index, item.output)
+                            } catch (error: Throwable) {
+                                item.trace.finish(false, error)
+                                failure.compareAndSet(null, error)
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                failure.compareAndSet(null, error)
+            }
+        }
+
+        try {
+            vitsFuture.get()
+        } finally {
+            t2sFuture.cancel(true)
+            t2sExecutor.shutdownNow()
+            vitsExecutor.shutdownNow()
+        }
+        failure.get()?.let { throw it }
+        return outputs
+    }
+
+    private fun runT2s(
+        index: Int,
+        request: SynthesisRequest,
+        output: File,
+        trace: TimingTrace,
+    ): T2sOutput = TimingContext.with(trace) {
+        require(request.text.isNotBlank()) { "text must not be empty" }
+        requireOptions(model, request.options, request.seed)
+        requireReferenceInput(model, request.reference)
+
+        val prepared = TimingContext.measure("frontend.prepare") {
+            frontend.prepare(request.text, request.language)
+        }
+        val bertFeatures = TimingContext.measure("bert.inference") {
+            val features = FloatArray(prepared.phoneIds.size * 1024)
+            prepared.bertSpans.forEach { span ->
+                val shape = longArrayOf(1, span.tokenIds.size.toLong())
+                val result = bertModule.forward(
+                    IValue.from(Tensor.fromBlob(span.tokenIds, shape)),
+                    IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 1L }, shape)),
+                    IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 0L }, shape)),
+                    IValue.from(Tensor.fromBlob(span.word2ph, longArrayOf(span.word2ph.size.toLong()))),
+                ).toTensor().dataAsFloatArray
+                require(result.size == span.phoneCount * 1024) { "BERT output size mismatch" }
+                result.copyInto(features, span.phoneOffset * 1024)
+            }
+            features
+        }
+
+        val phoneLength = minOf(prepared.phoneIds.size, LITERT_PHONE_CAPACITY)
+        require(phoneLength > 0) { "empty phone sequence" }
+        val phoneIds = LongArray(LITERT_PHONE_CAPACITY)
+        prepared.phoneIds.copyInto(phoneIds, 0, 0, phoneLength)
+        val phoneIdsInt = IntArray(LITERT_PHONE_CAPACITY) { phoneIds[it].toInt() }
+        val textValid = FloatArray(LITERT_PHONE_CAPACITY) { if (it < phoneLength) 1f else 0f }
+        val bertPadded = FloatArray(LITERT_PHONE_CAPACITY * 1024)
+        bertFeatures.copyInto(bertPadded, 0, 0, minOf(bertFeatures.size, bertPadded.size))
+
+        val logits = TimingContext.measure("t2s.prefill.litert") {
+            inputs[0].writeInt(phoneIdsInt)
+            inputs[1].writeFloat(bertPadded)
+            inputs[2].writeFloat(textValid)
+            t2sModel.run(inputs, outputs)
+            outputs[0].readFloat()
+        }
+        val keyFlat = outputs[1].readFloat()
+        val valueFlat = outputs[2].readFloat()
+        require(keyFlat.size == LITERT_LAYERS * LITERT_COMPACT_LENGTH * LITERT_HIDDEN)
+
+        val firstToken = sampleToken(
+            logits.copyOfRange(0, logits.size - 1),
+            promptSemantic,
+            request.options,
+            request.seed,
+            excludeEos = true,
+        )
+        val yValues = LongArray(promptSemantic.size + 1).also {
+            promptSemantic.copyInto(it)
+            it[it.lastIndex] = firstToken.toLong()
+        }
+        var y = Tensor.fromBlob(yValues, longArrayOf(1, yValues.size.toLong()))
+        var xyPos = t2sModule.runMethod(
+            "token_position",
+            IValue.from(firstToken.toLong()),
+            IValue.from(promptSemantic.size.toLong()),
+        ).toTensor()
+        var keyList = IValue.listFrom(*cacheTensors(keyFlat))
+        var valueList = IValue.listFrom(*cacheTensors(valueFlat))
+
+        val semantics = TimingContext.measure("t2s.steps") {
+            val generated = ArrayList<Int>()
+            val stepsStart = System.currentTimeMillis()
+            for (idx in 1..LITERT_MAX_SEMANTICS) {
+                val tuple = t2sModule.runMethod(
+                    "forward",
+                    IValue.from(idx.toLong()),
+                    IValue.from(request.options.topK.toLong()),
+                    IValue.from(request.options.temperature.toDouble()),
+                    IValue.from(request.options.topP.toDouble()),
+                    IValue.from(request.options.repetitionPenalty.toDouble()),
+                    IValue.from(promptSemantic.size.toLong()),
+                    IValue.from(y),
+                    IValue.from(xyPos),
+                    keyList,
+                    valueList,
+                ).toTuple()
+                y = tuple[0].toTensor()
+                xyPos = tuple[1].toTensor()
+                val lastToken = tuple[2].toLong().toInt()
+                keyList = tuple[3]
+                valueList = tuple[4]
+                if (lastToken == LITERT_EOS) break
+                generated += lastToken
+                InferenceProgressBus.report(generated.size, LITERT_MAX_SEMANTICS)
+            }
+            val stepsMs = System.currentTimeMillis() - stepsStart
+            Log.i(
+                "GSV_T2S",
+                "steps=${generated.size} total_ms=$stepsMs avg_ms=${
+                    if (generated.isEmpty()) 0 else stepsMs / generated.size
+                }",
+            )
+            if (generated.isEmpty()) generated += 0
+            generated
+        }
+
+        val textPadded = IntArray(48)
+        phoneIds.take(48).forEachIndexed { slot, value -> textPadded[slot] = value.toInt() }
+        T2sOutput(index, output, semantics.toIntArray(), textPadded, trace)
+    }
+
+    private fun runVits(semantics: IntArray, textPadded: IntArray): FloatArray {
+        val semanticPadded = IntArray(80)
+        semantics.take(80).forEachIndexed { index, value -> semanticPadded[index] = value }
+        val refMask = FloatArray(392) { 1f }
+        val audio = FloatArray(102400)
+        GsvVitsNative.nativeRun(
+            vitsHandle,
+            semanticPadded,
+            textPadded,
+            refer,
+            speakerEmbedding,
+            refMask,
+            audio,
+        )
+        return audio
+    }
+
+    private fun writePcmWav(output: File, audio: FloatArray) {
+        val pcm = ShortArray(audio.size) { index ->
+            (audio[index].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        }
+        writeWav(output, pcm, 32000)
     }
 
     override fun debugVits(runs: Int): String {

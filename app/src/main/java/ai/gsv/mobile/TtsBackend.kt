@@ -42,6 +42,29 @@ data class SynthesisRequest(
 interface ExecutionSession : Closeable {
     val displayName: String
     fun synthesize(request: SynthesisRequest, output: File): File
+
+    /**
+     * Synthesizes a batch while allowing implementations to overlap stages.
+     * The default keeps the previous per-sentence serial behavior.
+     */
+    fun synthesizeBatch(
+        requests: List<SynthesisRequest>,
+        outputs: List<File>,
+        onResult: (Int, File) -> Unit,
+        shouldStop: () -> Boolean = { false },
+    ): List<File> {
+        require(requests.size == outputs.size) { "requests/outputs size mismatch" }
+        return requests.mapIndexed { index, request ->
+            if (shouldStop()) {
+                outputs[index]
+            } else {
+                val result = synthesize(request, outputs[index])
+                onResult(index, result)
+                result
+            }
+        }
+    }
+
     fun debugVits(runs: Int): String = "unsupported"
 }
 
@@ -486,9 +509,26 @@ class TtsEngine(private val backends: List<ExecutionBackend>) : Closeable {
         }
     }
     fun synthesize(request: SynthesisRequest, output: File): File {
+        validateRequest(request)
+        return requireNotNull(session) { "no model is loaded" }.synthesize(request, output)
+    }
+
+    fun synthesizeBatch(
+        requests: List<SynthesisRequest>,
+        outputs: List<File>,
+        onResult: (Int, File) -> Unit,
+        shouldStop: () -> Boolean = { false },
+    ): List<File> {
+        require(requests.isNotEmpty()) { "requests must not be empty" }
+        require(requests.size == outputs.size) { "requests/outputs size mismatch" }
+        requests.forEach(::validateRequest)
+        return requireNotNull(session) { "no model is loaded" }
+            .synthesizeBatch(requests, outputs, onResult, shouldStop)
+    }
+
+    private fun validateRequest(request: SynthesisRequest) {
         requireSupportedLanguage(request.language)
         request.reference?.let { requireSupportedLanguage(it.language, "reference_language") }
-        return requireNotNull(session) { "no model is loaded" }.synthesize(request, output)
     }
 
     fun debugVits(runs: Int): String =

@@ -60,10 +60,17 @@ class LocalOpenAiService : Service() {
                         GsvRuntime.engine.synthesize(request, output)
                     }
                 },
+                { requests, outputs, onResult, shouldStop ->
+                    synchronized(GsvRuntime.engineLock) {
+                        GsvRuntime.engine.synthesizeBatch(requests, outputs, onResult, shouldStop)
+                    }
+                },
                 requestLock = GsvRuntime.engineLock,
                 onRequestStart = GsvRuntime::beginRequest,
                 onRequestFinish = GsvRuntime::endRequest,
-                debugVits = { runs -> GsvRuntime.engine.debugVits(runs) },
+                debugVits = { runs ->
+                    synchronized(GsvRuntime.engineLock) { GsvRuntime.engine.debugVits(runs) }
+                },
             ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
         }.onSuccess { running ->
             server = running

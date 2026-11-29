@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
 /** Loopback-only OpenAI and GSVI speech gateway backed by the computer or loaded artifact. */
@@ -23,6 +25,7 @@ class LocalOpenAiServer(
     private val backendName: () -> String,
     private val referenceExactPcm16kSamples: () -> Int?,
     private val synthesize: (SynthesisRequest, File) -> File,
+    private val synthesizeBatch: ((List<SynthesisRequest>, List<File>, (Int, File) -> Unit, () -> Boolean) -> List<File>)? = null,
     private val requestLock: Any = Any(),
     private val decodeReferenceFile: (File, String, String, Int?) -> ReferenceInput =
         ReferenceAudioDecoder::decode,
@@ -182,6 +185,7 @@ class LocalOpenAiServer(
             baseRequest = request,
             outputDir = outputDir,
             synthesize = synthesize,
+            synthesizeBatch = synthesizeBatch,
             onFinish = onRequestFinish,
         )
         return cors(newChunkedResponse(Response.Status.OK, "audio/wav", stream)).apply {
@@ -430,17 +434,20 @@ class LocalOpenAiServer(
     }
 
     /**
-     * Lazily synthesizes one sentence at a time and exposes the concatenated
-     * PCM as a single WAV stream. The WAV header is emitted once with a
-     * placeholder size (chunked transfer does not require an exact RIFF size).
+     * Exposes the concatenated PCM as a single WAV stream. With a batch callback
+     * the backend overlaps T2S/VITS across sentences and results are emitted in
+     * sentence order; without it the previous lazy serial path is preserved.
      */
     private class StreamingSentenceWav(
         private val sentences: List<String>,
         private val baseRequest: SynthesisRequest,
         private val outputDir: File,
         private val synthesize: (SynthesisRequest, File) -> File,
+        private val synthesizeBatch: ((List<SynthesisRequest>, List<File>, (Int, File) -> Unit, () -> Boolean) -> List<File>)?,
         private val onFinish: () -> Unit,
     ) : InputStream() {
+        private data class BatchResult(val index: Int, val wav: ByteArray)
+
         private var header: ByteArray? = null
         private var headerPos = 0
         private var pcm: ByteArray = ByteArray(0)
@@ -450,6 +457,12 @@ class LocalOpenAiServer(
         private var chunkBytes = 0
         private var finished = false
         private var closed = false
+
+        private val batchRequests = sentences.map { baseRequest.copy(text = it, seed = 7L) }
+        private val resultQueue = LinkedBlockingQueue<BatchResult>()
+        @Volatile private var producerFailure: Throwable? = null
+        @Volatile private var producerDone = false
+        private var producerStarted = false
 
         override fun read(): Int {
             val one = ByteArray(1)
@@ -490,22 +503,13 @@ class LocalOpenAiServer(
                 finished = true
                 return false
             }
-            val sentence = sentences[sentenceIndex++]
-            val output = File(outputDir, "gsvi-stream-${UUID.randomUUID()}.wav")
-            val result = try {
-                synthesize(
-                    baseRequest.copy(text = sentence, seed = 7L),
-                    output,
-                )
-            } catch (error: Throwable) {
-                output.delete()
-                File("${output.path}.timing.json").delete()
-                throw error
+            val wav = if (synthesizeBatch != null) {
+                startBatch()
+                awaitBatchResult() ?: return false
+            } else {
+                synthesizeOne(sentenceIndex)
             }
-            val wav = result.readBytes()
-            val timing = File("${result.path}.timing.json")
-            result.delete()
-            timing.delete()
+            sentenceIndex++
             val parsed = parseWav(wav)
             sampleRate = parsed.first
             val data = parsed.second
@@ -522,6 +526,66 @@ class LocalOpenAiServer(
             pcmPos = 0
             if (sentenceIndex >= sentences.size) finished = true
             return normalized.isNotEmpty()
+        }
+
+        private fun synthesizeOne(index: Int): ByteArray {
+            val output = File(outputDir, "gsvi-stream-${UUID.randomUUID()}.wav")
+            return try {
+                val result = synthesize(batchRequests[index], output)
+                val wav = result.readBytes()
+                cleanup(result)
+                wav
+            } catch (error: Throwable) {
+                cleanup(output)
+                throw error
+            }
+        }
+
+        private fun startBatch() {
+            if (producerStarted) return
+            producerStarted = true
+            val batch = requireNotNull(synthesizeBatch)
+            val outputs = sentences.map { File(outputDir, "gsvi-stream-${UUID.randomUUID()}.wav") }
+            Thread({
+                try {
+                    batch(
+                        batchRequests,
+                        outputs,
+                        { index, result ->
+                            val wav = result.readBytes()
+                            cleanup(result)
+                            resultQueue.put(BatchResult(index, wav))
+                        },
+                        { closed },
+                    )
+                } catch (error: Throwable) {
+                    producerFailure = error
+                } finally {
+                    producerDone = true
+                    resultQueue.put(BatchResult(-1, ByteArray(0)))
+                }
+            }, "gsv-tts-pipeline").start()
+        }
+
+        private fun awaitBatchResult(): ByteArray? {
+            while (true) {
+                val item = resultQueue.poll(1, TimeUnit.SECONDS)
+                if (item == null) {
+                    producerFailure?.let { throw it }
+                    if (producerDone && resultQueue.isEmpty()) return null
+                    continue
+                }
+                if (item.index < 0) {
+                    producerFailure?.let { throw it }
+                    return null
+                }
+                return item.wav
+            }
+        }
+
+        private fun cleanup(result: File) {
+            result.delete()
+            File("${result.path}.timing.json").delete()
         }
 
         override fun close() {
