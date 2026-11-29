@@ -183,14 +183,14 @@ class LocalOpenAiServerTest {
         val response = post(
             "/tts",
             JSONObject()
-                .put("text", "- 明天巴南最高气温15℃ 🌅\n看看[云篆寺](https://example.com/a)和**龙涎湖**。\nhttps://baike.sogou.com/v1")
+                .put("text", "- 明天北京最高气温15℃ 🌅\n看看[故宫](https://example.com/a)和**昆明湖**。\nhttps://baike.sogou.com/v1")
                 .put("text_language", "多语种混合"),
         )
 
         assertEquals(200, response.status)
         assertEquals("android-local", response.backend)
         // Two sanitized sentences are streamed as one WAV (single header + concatenated PCM).
-        val sentences = server!!.splitIntoSentences("明天巴南最高气温15摄氏度。看看云篆寺和龙涎湖。")
+        val sentences = server!!.splitIntoSentences("明天北京最高气温15摄氏度。看看故宫和昆明湖。")
         assertTrue(sentences.size >= 2)
         assertTrue(sentences.all { it.length <= 12 })
         assertEquals(44 + 8 * sentences.size, response.body.size)
