@@ -25,6 +25,8 @@ private const val LITERT_HIDDEN = 512
 private const val LITERT_COMPACT_LENGTH = 406
 private const val LITERT_EOS = 1024
 private const val LITERT_MAX_SEMANTICS = 80
+private const val LITERT_SAMPLES_PER_SEMANTIC = 102400 / LITERT_MAX_SEMANTICS
+private const val LITERT_SEMANTIC_TAIL_TOKENS = 8
 
 private data class T2sOutput(
     val index: Int,
@@ -366,7 +368,11 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             refMask,
             audio,
         )
-        return audio
+        val usefulSamples = minOf(
+            audio.size,
+            (semantics.size + LITERT_SEMANTIC_TAIL_TOKENS) * LITERT_SAMPLES_PER_SEMANTIC,
+        )
+        return if (usefulSamples == audio.size) audio else audio.copyOf(usefulSamples)
     }
 
     private fun writePcmWav(output: File, audio: FloatArray) {
