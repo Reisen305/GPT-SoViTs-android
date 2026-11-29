@@ -139,7 +139,7 @@ internal object DebugAcceptanceRunner {
                                 ),
                                 qnnModel = File(qnnModelPath),
                                 text = intent.getStringExtra("qnn_product_text")
-                                    ?: "重庆银行行长正在重新检查音乐记录，这是正式 QNN 产品验收。",
+                                    ?: "北京银行行长正在重新检查音乐记录，这是正式 QNN 产品验收。",
                                 referenceAudio = intent.getStringExtra("qnn_product_reference")?.let(::File),
                                 referenceText = intent.getStringExtra("qnn_product_reference_text").orEmpty(),
                                 referenceLanguage = intent.getStringExtra("qnn_product_reference_language")
