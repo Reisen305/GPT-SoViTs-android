@@ -131,8 +131,42 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         inputs[1].writeFloat(FloatArray(LITERT_PHONE_CAPACITY * 1024))
         inputs[2].writeFloat(FloatArray(LITERT_PHONE_CAPACITY))
         t2sModel.run(inputs, outputs)
-        outputs.forEach { it.readFloat() }
-        Log.i("GSV_LITERT", "T2S warm-up OK")
+        outputs[0].readFloat()
+        val keyFlat = outputs[1].readFloat()
+        val valueFlat = outputs[2].readFloat()
+
+        val options = SynthesisOptions()
+        var y = Tensor.fromBlob(
+            LongArray(promptSemantic.size + 1),
+            longArrayOf(1, (promptSemantic.size + 1).toLong()),
+        )
+        var xyPos = t2sModule.runMethod(
+            "token_position",
+            IValue.from(0L),
+            IValue.from(promptSemantic.size.toLong()),
+        ).toTensor()
+        var keyList = IValue.listFrom(*cacheTensors(keyFlat))
+        var valueList = IValue.listFrom(*cacheTensors(valueFlat))
+        repeat(2) { idx ->
+            val tuple = t2sModule.runMethod(
+                "forward",
+                IValue.from((idx + 1).toLong()),
+                IValue.from(options.topK.toLong()),
+                IValue.from(options.temperature.toDouble()),
+                IValue.from(options.topP.toDouble()),
+                IValue.from(options.repetitionPenalty.toDouble()),
+                IValue.from(promptSemantic.size.toLong()),
+                IValue.from(y),
+                IValue.from(xyPos),
+                keyList,
+                valueList,
+            ).toTuple()
+            y = tuple[0].toTensor()
+            xyPos = tuple[1].toTensor()
+            keyList = tuple[3]
+            valueList = tuple[4]
+        }
+        Log.i("GSV_LITERT", "T2S warm-up OK (LiteRT + 2 TorchScript steps)")
     }
 
     override fun synthesize(request: SynthesisRequest, output: File): File {
@@ -314,7 +348,10 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val semantics = TimingContext.measure("t2s.steps") {
             val generated = ArrayList<Int>()
             val stepsStart = System.currentTimeMillis()
+            var maxStepMs = 0L
+            var slowSteps = 0
             for (idx in 1..LITERT_MAX_SEMANTICS) {
+                val stepStart = System.currentTimeMillis()
                 val tuple = t2sModule.runMethod(
                     "forward",
                     IValue.from(idx.toLong()),
@@ -328,6 +365,12 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                     keyList,
                     valueList,
                 ).toTuple()
+                val stepMs = System.currentTimeMillis() - stepStart
+                if (stepMs > maxStepMs) maxStepMs = stepMs
+                if (stepMs >= 1000L) {
+                    slowSteps++
+                    Log.w("GSV_T2S", "slow_step output=$index idx=$idx step_ms=$stepMs")
+                }
                 y = tuple[0].toTensor()
                 xyPos = tuple[1].toTensor()
                 val lastToken = tuple[2].toLong().toInt()
@@ -342,7 +385,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 "GSV_T2S",
                 "steps=${generated.size} total_ms=$stepsMs avg_ms=${
                     if (generated.isEmpty()) 0 else stepsMs / generated.size
-                }",
+                } max_step_ms=$maxStepMs slow_steps=$slowSteps output=$index",
             )
             if (generated.isEmpty()) generated += 0
             generated
