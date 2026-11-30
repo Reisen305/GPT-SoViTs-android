@@ -6,6 +6,17 @@ object GsvVitsNative {
     }
 
     external fun nativeCreate(modelPath: String, libraryDir: String): Long
+    external fun nativeCreateWithSpec(
+        modelPath: String,
+        libraryDir: String,
+        textCapacity: Int,
+        referRows: Int,
+        referFrames: Int,
+        svDim: Int,
+        semanticCapacity: Int,
+        audioSamples: Int,
+    ): Long
+    external fun nativeLibraryPath(): String
     external fun nativeRun(
         handle: Long,
         semantic: IntArray,
@@ -28,6 +39,12 @@ object GsvVitsNative {
     ): Long
 
     external fun nativeCreateT2s(modulePath: String): Long
+    external fun nativeCreateT2sWithSpec(
+        modulePath: String,
+        layers: Int,
+        compactLength: Int,
+        hidden: Int,
+    ): Long
     external fun nativeRunT2s(
         handle: Long,
         y: LongArray,

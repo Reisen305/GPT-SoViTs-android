@@ -54,6 +54,8 @@ data class ModelPackage(
     val supportedTargetSocs: Set<String> = emptySet(),
     /** QNN packages may explicitly allow CPU partition fallback during bring-up. */
     val strictCpuFallback: Boolean = true,
+    /** Optional embedded MTK LiteRT model spec; overrides the standalone litert-manifest.json. */
+    val mtkLitert: JSONObject? = null,
 ) {
     fun runtimeFile(path: String): File {
         require(path.isNotBlank() && !File(path).isAbsolute) { "runtime path must be relative" }
@@ -571,6 +573,7 @@ data class ModelPackage(
                 } else {
                     manifest.optJSONObject("npu_plan")?.optBoolean("strict_cpu_fallback", true) ?: true
                 },
+                mtkLitert = manifest.optJSONObject("mtk_litert"),
             )
             if (parsed.executor == "qnn-htp") {
                 QualcommTargetPolicy.requireArtifactIdentity(parsed)

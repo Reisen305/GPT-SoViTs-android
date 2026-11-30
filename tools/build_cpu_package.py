@@ -28,6 +28,7 @@ p.add_argument('--validation-report',type=Path,help='Hash-bound report emitted b
 p.add_argument('--minimum-ram-mb',type=int,default=6144)
 p.add_argument('--runtime-options',action='store_true',help='Advertise option-aware graph ABI v1; only use with an exporter that consumes all options')
 p.add_argument('--reference-input',action='store_true',help='Advertise request-scoped reference PCM/text ABI v1')
+p.add_argument('--mtk-litert-manifest',type=Path,help='Optional gsv-litert-manifest JSON embedded as mtk_litert')
 a=p.parse_args()
 split_outputs = a.pipeline_output is not None or a.model_output is not None
 if a.pipeline_output is not None and a.model_output is None:
@@ -40,6 +41,24 @@ if a.upstream_equivalent and a.frontend is None:
     raise SystemExit('--upstream-equivalent requires the complete converted frontend bundle')
 if a.upstream_equivalent != (a.validation_report is not None):
     raise SystemExit('--upstream-equivalent and --validation-report must be supplied together')
+mtk_litert=None
+if a.mtk_litert_manifest is not None:
+    mtk_litert=json.loads(a.mtk_litert_manifest.read_text(encoding='utf-8'))
+    if mtk_litert.get('format')!='gsv-litert-manifest' or mtk_litert.get('format_version')!=1:
+        raise SystemExit('MTK LiteRT manifest has an unsupported format')
+    if not str(mtk_litert.get('model_version','')).strip():
+        raise SystemExit('MTK LiteRT manifest is missing model_version')
+    if not str(mtk_litert.get('vits_model_path','')).strip():
+        raise SystemExit('MTK LiteRT manifest is missing vits_model_path')
+    for key in ('phone_capacity','compact_length','layers','hidden','eos','vocab','prompt_phone_len',
+                'prompt_semantic_len','refer_frames','sv_dim','semantic_capacity','samples_per_semantic',
+                'audio_samples','text_capacity','decoder_tail_tokens','sample_rate'):
+        if not isinstance(mtk_litert.get(key),int) or mtk_litert[key] < 0:
+            raise SystemExit(f'MTK LiteRT manifest has an invalid {key}')
+    if mtk_litert['prompt_phone_len'] + mtk_litert['phone_capacity'] + mtk_litert['prompt_semantic_len'] != mtk_litert['compact_length']:
+        raise SystemExit('MTK LiteRT manifest violates compact_length = prompt_phone_len + phone_capacity + prompt_semantic_len')
+    if mtk_litert['semantic_capacity'] * mtk_litert['samples_per_semantic'] != mtk_litert['audio_samples']:
+        raise SystemExit('MTK LiteRT manifest violates audio_samples = semantic_capacity * samples_per_semantic')
 staged=bool(a.bert_stage or a.acoustic_stage)
 if staged and not (a.bert_stage and a.acoustic_stage): raise SystemExit('--bert-stage and --acoustic-stage must be supplied together')
 required=[a.bert_stage,a.acoustic_stage] if staged else [a.pipeline]
@@ -123,6 +142,7 @@ def write_package(output: Path, artifact_role: str|None, package_files: list[dic
       'minimum_ram_mb':a.minimum_ram_mb,
       'target_soc':'any','target_soc_family':'cpu','backend_artifact':backend_artifact,
       'files':[{k:v for k,v in x.items() if k!='source'} for x in package_files]}
+    if mtk_litert is not None: manifest['mtk_litert']=mtk_litert
     if validation is not None: manifest['upstream_validation']=validation
     if artifact_role:
         manifest['artifact_role']=artifact_role

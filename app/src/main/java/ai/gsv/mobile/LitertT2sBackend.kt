@@ -16,13 +16,6 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 
-private const val LITERT_PHONE_CAPACITY = 128
-private const val LITERT_LAYERS = 24
-private const val LITERT_HIDDEN = 512
-private const val LITERT_COMPACT_LENGTH = 406
-private const val LITERT_EOS = 1024
-private const val LITERT_MAX_SEMANTICS = 80
-
 private inline fun <T> Module.useModule(block: (Module) -> T): T = try {
     block(this)
 } finally {
@@ -54,6 +47,7 @@ class LitertT2sBackend : ExecutionBackend {
 private class LitertT2sSession(private val model: ModelPackage) : ExecutionSession {
     override val displayName = "Android CPU + LiteRT INT8 T2S (experimental)"
 
+    private val manifest = ModelRuntimeManager.load(model, LitertT2sBackend.root)
     private val environment = Environment.create()
     private val t2sModel: CompiledModel
     private val t2sModule: Module
@@ -86,9 +80,11 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
             speakerEmbedding = readFloats(File(LitertT2sBackend.root, "sv_emb.bin"))
             promptSemantic = readInts(File(LitertT2sBackend.root, "prompt_semantic.bin")).map { it.toLong() }.toLongArray()
             require(inputs.size == 3 && outputs.size == 3) { "unexpected T2S signature" }
-            require(refer.size == 1025 * 392) { "bad refer size ${refer.size}" }
-            require(speakerEmbedding.size == 20480) { "bad sv_emb size ${speakerEmbedding.size}" }
-            require(promptSemantic.size == 196) { "bad prompt semantic size ${promptSemantic.size}" }
+            require(refer.size == manifest.vocab * manifest.referFrames) { "bad refer size ${refer.size}" }
+            require(speakerEmbedding.size == manifest.svDim) { "bad sv_emb size ${speakerEmbedding.size}" }
+            require(promptSemantic.size == manifest.promptSemanticLen) {
+                "bad prompt semantic size ${promptSemantic.size}, expected ${manifest.promptSemanticLen}"
+            }
             warmUp()
         } catch (error: Throwable) {
             runCatching { environment.close() }
@@ -97,9 +93,9 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
     }
 
     private fun warmUp() {
-        inputs[0].writeInt(IntArray(LITERT_PHONE_CAPACITY))
-        inputs[1].writeFloat(FloatArray(LITERT_PHONE_CAPACITY * 1024))
-        inputs[2].writeFloat(FloatArray(LITERT_PHONE_CAPACITY))
+        inputs[0].writeInt(IntArray(manifest.phoneCapacity))
+        inputs[1].writeFloat(FloatArray(manifest.phoneCapacity * 1024))
+        inputs[2].writeFloat(FloatArray(manifest.phoneCapacity))
         t2sModel.run(inputs, outputs)
         outputs.forEach { it.readFloat() }
         Log.i("GSV_LITERT", "T2S warm-up OK")
@@ -132,13 +128,13 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                     features
                 }
 
-                val phoneLength = minOf(prepared.phoneIds.size, LITERT_PHONE_CAPACITY)
+                val phoneLength = minOf(prepared.phoneIds.size, manifest.phoneCapacity)
                 require(phoneLength > 0) { "empty phone sequence" }
-                val phoneIds = LongArray(LITERT_PHONE_CAPACITY)
+                val phoneIds = LongArray(manifest.phoneCapacity)
                 prepared.phoneIds.copyInto(phoneIds, 0, 0, phoneLength)
-                val phoneIdsInt = IntArray(LITERT_PHONE_CAPACITY) { phoneIds[it].toInt() }
-                val textValid = FloatArray(LITERT_PHONE_CAPACITY) { if (it < phoneLength) 1f else 0f }
-                val bertPadded = FloatArray(LITERT_PHONE_CAPACITY * 1024)
+                val phoneIdsInt = IntArray(manifest.phoneCapacity) { phoneIds[it].toInt() }
+                val textValid = FloatArray(manifest.phoneCapacity) { if (it < phoneLength) 1f else 0f }
+                val bertPadded = FloatArray(manifest.phoneCapacity * 1024)
                 bertFeatures.copyInto(bertPadded, 0, 0, minOf(bertFeatures.size, bertPadded.size))
 
                 val logits = TimingContext.measure("t2s.prefill.litert") {
@@ -150,7 +146,7 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                 }
                 val keyFlat = outputs[1].readFloat()
                 val valueFlat = outputs[2].readFloat()
-                require(keyFlat.size == LITERT_LAYERS * LITERT_COMPACT_LENGTH * LITERT_HIDDEN)
+                require(keyFlat.size == manifest.layers * manifest.compactLength * manifest.hidden)
 
                 val firstToken = sampleToken(
                     logits.copyOfRange(0, logits.size - 1),
@@ -174,7 +170,7 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
 
                 val semantics = TimingContext.measure("t2s.steps") {
                     val generated = ArrayList<Int>()
-                    for (idx in 1..LITERT_MAX_SEMANTICS) {
+                    for (idx in 1..manifest.semanticCapacity) {
                         val tuple = t2sModule.runMethod(
                             "forward",
                             IValue.from(idx.toLong()),
@@ -193,9 +189,9 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                         val lastToken = tuple[2].toLong().toInt()
                         keyTensors = tuple[3].toTensorList()
                         valueTensors = tuple[4].toTensorList()
-                        if (lastToken == LITERT_EOS) break
+                        if (lastToken == manifest.eos) break
                         generated += lastToken
-                        InferenceProgressBus.report(generated.size, LITERT_MAX_SEMANTICS)
+                        InferenceProgressBus.report(generated.size, manifest.semanticCapacity)
                     }
                     if (generated.isEmpty()) generated += 0
                     generated
@@ -205,8 +201,8 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                     val semanticShape = longArrayOf(1, 1, semantics.size.toLong())
                     val semantic = Tensor.fromBlob(semantics.map { it.toLong() }.toLongArray(), semanticShape)
                     val text = Tensor.fromBlob(phoneIds.map { it.toLong() }.toLongArray(), longArrayOf(1, phoneIds.size.toLong()))
-                    val referTensor = Tensor.fromBlob(refer, longArrayOf(1, 1025, 392))
-                    val svTensor = Tensor.fromBlob(speakerEmbedding, longArrayOf(1, 20480))
+                    val referTensor = Tensor.fromBlob(refer, longArrayOf(1, manifest.vocab.toLong(), manifest.referFrames.toLong()))
+                    val svTensor = Tensor.fromBlob(speakerEmbedding, longArrayOf(1, manifest.svDim.toLong()))
                     val speed = Tensor.fromBlob(floatArrayOf(1f), longArrayOf(1))
                     vitsModule.runMethod(
                         "forward",
@@ -221,7 +217,7 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                     val pcm = ShortArray(audio.size) { index ->
                         (audio[index].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                     }
-                    writeWav(output, pcm, 32000)
+                    writeWav(output, pcm, manifest.sampleRate)
                 }
                 output
             }.also { trace.finish(true) }
@@ -242,11 +238,12 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
         environment.close()
     }
 
-    private fun cacheTensors(flat: FloatArray): Array<Tensor> = Array(LITERT_LAYERS) { layer ->
-        val start = layer * LITERT_COMPACT_LENGTH * LITERT_HIDDEN
+    private fun cacheTensors(flat: FloatArray): Array<Tensor> = Array(manifest.layers) { layer ->
+        val layerSize = manifest.compactLength * manifest.hidden
+        val start = layer * layerSize
         Tensor.fromBlob(
-            flat.copyOfRange(start, start + LITERT_COMPACT_LENGTH * LITERT_HIDDEN),
-            longArrayOf(1, LITERT_COMPACT_LENGTH.toLong(), LITERT_HIDDEN.toLong()),
+            flat.copyOfRange(start, start + layerSize),
+            longArrayOf(1, manifest.compactLength.toLong(), manifest.hidden.toLong()),
         )
     }
 
@@ -265,7 +262,7 @@ private class LitertT2sSession(private val model: ModelPackage) : ExecutionSessi
                 values[index] = if (value < 0f) value * options.repetitionPenalty else value / options.repetitionPenalty
             }
         }
-        if (excludeEos && LITERT_EOS in values.indices) values[LITERT_EOS] = -1e9f
+        if (excludeEos && manifest.eos in values.indices) values[manifest.eos] = -1e9f
         val topK = minOf(options.topK, values.size)
         val indices = values.indices.sortedByDescending { values[it] }.take(topK).toIntArray()
         val max = indices.maxOf { values[it] }

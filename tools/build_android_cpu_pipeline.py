@@ -27,6 +27,7 @@ def main() -> None:
     p.add_argument('--runtime-options',action='store_true',help='Mark option-aware graph ABI v1')
     p.add_argument('--reuse-export',action='store_true',help='Reuse t2s.pt/vits.pt/conditioning.safetensors in --work')
     p.add_argument('--validation-report',type=Path,help='Passed hash-bound report from validate_v2pp_cpu_artifacts.py')
+    p.add_argument('--mtk-litert-manifest',type=Path,help='Optional gsv-litert-manifest JSON embedded into the .gsvm manifest')
     a=p.parse_args()
     if a.pipeline_output is not None and a.model_output is None:
         raise SystemExit('--pipeline-output requires --model-output')
@@ -78,6 +79,8 @@ def main() -> None:
     package.append('--reference-input')
     if a.validation_report is not None:
         package.extend(['--upstream-equivalent','--validation-report',a.validation_report.resolve()])
+    if a.mtk_litert_manifest is not None:
+        package.extend(['--mtk-litert-manifest',a.mtk_litert_manifest.resolve()])
     if profile.id == 'v4':
         run(sys.executable,here/'build_bert_stage.py','--bert',bert,'--output',work/'bert_stage.pt')
         package.extend(['--bert-stage','bert_stage.pt','--acoustic-stage','pipeline_core.pt'])

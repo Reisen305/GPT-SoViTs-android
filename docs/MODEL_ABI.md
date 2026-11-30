@@ -102,3 +102,16 @@ The Android host verifies and extracts packages, selects an artifact matching th
 and device, opens one prepared backend session and submits UTF-8 text plus synthesis options.
 Checkpoint parsing, version migrations, graph construction, frontend generation, backend
 partitioning and weight conversion remain conversion-time operations.
+
+## Optional MTK LiteRT section
+
+A deployable CPU package may carry an optional top-level `mtk_litert` object. It uses the
+`gsv-litert-manifest` / `format_version: 1` schema already used by the standalone
+`tools/litert/litert-manifest.json`, and describes the MediaTek LiteRT T2S/VITS artifact shapes,
+silence tokens and sha256 pins. The top-level package identity (`format`, `format_version`,
+`artifact_role`, `files`) is unchanged; payload verification still covers every declared file.
+
+The Android LiteRT backends prefer this embedded section. They fall back to the standalone
+`litert-manifest.json` in the artifact root, and finally to the legacy hardcoded defaults, only
+when the section is absent. `tools/build_cpu_package.py --mtk-litert-manifest PATH` embeds the
+section during conversion.
