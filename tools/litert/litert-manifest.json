@@ -29,7 +29,7 @@
   "t2s_decode_sha256": "5df24aac1aadfabe98a21940b2c11fb051fb7b04cc5db3020b34b16482f8018d",
   "vits_sha256": "56d816990448a1b37fadcb9ae80c1e1051b722f473ba9be5f514917c7b337e47",
   "conditioning_sha256": "59720ed95e302dbc884bf181e2d1236a3baefd16867fb7319ca5e58f209c299a",
-  "jni_sha256": "469f57027f0e6175a3f5ba809f1c3efdf39c57fe9fd2e93b1bcc87f95d5c7a74",
+  "jni_sha256": "8dc920b51b0173e3b52f59ce177e54990503c0abb1974d3d1de4dc57d9cd1ffd",
   "frontend_profile": "full-zh-en-g2pw-v3",
   "reference_input": "embedded",
   "vits_tiers": [
