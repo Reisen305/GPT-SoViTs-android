@@ -92,6 +92,35 @@ class LitertModelManifestTest {
     }
 
     @Test
+    fun vitsTierSelectionPicksSmallestFittingTier() {
+        val json = JSONObject("""
+            {
+              "format":"gsv-litert-manifest",
+              "format_version":1,
+              "model_version":"v4-tiered",
+              "phone_capacity":20,
+              "compact_length":42,
+              "layers":2,
+              "hidden":8,
+              "prompt_phone_len":10,
+              "prompt_semantic_len":12,
+              "semantic_capacity":160,
+              "samples_per_semantic":1280,
+              "audio_samples":204800,
+              "vits_tiers":[
+                {"semantic_capacity":80,"audio_samples":102400,"path":"/tmp/v80.tflite","sha256":""},
+                {"semantic_capacity":100,"audio_samples":128000,"path":"/tmp/v100.tflite","sha256":""},
+                {"semantic_capacity":160,"audio_samples":204800,"path":"/tmp/v160.tflite","sha256":""}
+              ]
+            }
+        """.trimIndent())
+        val manifest = LitertModelManifest.loadFromGsvm(json)
+        assertEquals(100, manifest.selectVitsTier(95).semanticCapacity)
+        assertEquals(160, manifest.selectVitsTier(150).semanticCapacity)
+        assertEquals(3, manifest.vitsTiers.size)
+    }
+
+    @Test
     fun jniShaPinRejectsMismatchedLibrary() {
         val file = File(Files.createTempDirectory("gsv-jni-sha").toFile(), "libgsv_vits_jni.so")
         file.writeBytes(byteArrayOf(1, 2, 3, 4))

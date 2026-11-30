@@ -4,6 +4,18 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
+internal data class VitsTier(
+    val semanticCapacity: Int,
+    val audioSamples: Int,
+    val path: String,
+    val sha256: String,
+) {
+    init {
+        require(semanticCapacity > 0 && audioSamples > 0) { "invalid VITS tier shape" }
+        require(path.isNotBlank()) { "VITS tier path is blank" }
+    }
+}
+
 internal data class LitertModelManifest(
     val modelVersion: String,
     val phoneCapacity: Int,
@@ -31,6 +43,7 @@ internal data class LitertModelManifest(
     val frontendProfile: String,
     val referenceInput: String,
     val vitsModelPath: String = "/data/local/tmp/litert-cli/vits_litert_export_mask.tflite",
+    val vitsTiers: List<VitsTier> = emptyList(),
 ) {
     init {
         require(modelVersion.isNotBlank()) { "model_version is blank" }
@@ -52,6 +65,9 @@ internal data class LitertModelManifest(
         require(sampleRate > 0) { "sample_rate must be positive" }
         require(decoderTailTokens >= 0) { "decoder_tail_tokens must not be negative" }
         require(silenceTokens.isNotEmpty()) { "silence_tokens must not be empty" }
+        require(vitsTiers.all { it.audioSamples == it.semanticCapacity * samplesPerSemantic }) {
+            "VITS tier audio_samples must equal semantic_capacity * samples_per_semantic"
+        }
     }
 
     fun verifyArtifacts(root: File) {
@@ -62,6 +78,18 @@ internal data class LitertModelManifest(
     }
 
     fun verifyJniLibrary(file: File) = verifySha(file, jniSha)
+
+    fun verifyTierArtifact(tier: VitsTier) = verifySha(File(tier.path), tier.sha256)
+
+    fun vitsTiersOrFallback(): List<VitsTier> = vitsTiers.ifEmpty {
+        listOf(VitsTier(semanticCapacity, audioSamples, vitsModelPath, vitsSha))
+    }
+
+    fun selectVitsTier(tokens: Int): VitsTier {
+        val tiers = vitsTiersOrFallback().sortedBy { it.semanticCapacity }
+        return tiers.firstOrNull { it.semanticCapacity >= tokens }
+            ?: tiers.last()
+    }
 
     private fun verifySha(file: File, expected: String) {
         if (expected.isBlank()) return
@@ -125,6 +153,17 @@ internal data class LitertModelManifest(
             val silenceTokens = json.optJSONArray("silence_tokens")?.let { values ->
                 (0 until values.length()).map { values.getInt(it) }.toSet()
             } ?: legacyDefaults.silenceTokens
+            val vitsTiers = json.optJSONArray("vits_tiers")?.let { values ->
+                (0 until values.length()).map { index ->
+                    val tier = values.getJSONObject(index)
+                    VitsTier(
+                        semanticCapacity = tier.getInt("semantic_capacity"),
+                        audioSamples = tier.getInt("audio_samples"),
+                        path = tier.getString("path"),
+                        sha256 = tier.optString("sha256", ""),
+                    )
+                }
+            } ?: emptyList()
             return LitertModelManifest(
                 modelVersion = stringValue("model_version", legacyDefaults.modelVersion),
                 phoneCapacity = intValue("phone_capacity", legacyDefaults.phoneCapacity),
@@ -152,6 +191,7 @@ internal data class LitertModelManifest(
                 frontendProfile = stringValue("frontend_profile", legacyDefaults.frontendProfile),
                 referenceInput = stringValue("reference_input", legacyDefaults.referenceInput),
                 vitsModelPath = stringValue("vits_model_path", legacyDefaults.vitsModelPath),
+                vitsTiers = vitsTiers,
             )
         }
 

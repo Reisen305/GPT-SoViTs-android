@@ -50,6 +50,18 @@ if a.mtk_litert_manifest is not None:
         raise SystemExit('MTK LiteRT manifest is missing model_version')
     if not str(mtk_litert.get('vits_model_path','')).strip():
         raise SystemExit('MTK LiteRT manifest is missing vits_model_path')
+    tiers=mtk_litert.get('vits_tiers',[])
+    if tiers:
+        if not isinstance(tiers,list):
+            raise SystemExit('MTK LiteRT manifest vits_tiers must be a list')
+        for tier in tiers:
+            if not isinstance(tier,dict) or not str(tier.get('path','')).strip():
+                raise SystemExit('MTK LiteRT VITS tier is missing path')
+            for key in ('semantic_capacity','audio_samples'):
+                if not isinstance(tier.get(key),int) or tier[key] < 0:
+                    raise SystemExit(f'MTK LiteRT VITS tier has an invalid {key}')
+            if tier['audio_samples'] != tier['semantic_capacity'] * mtk_litert['samples_per_semantic']:
+                raise SystemExit('MTK LiteRT VITS tier violates audio_samples = semantic_capacity * samples_per_semantic')
     for key in ('phone_capacity','compact_length','layers','hidden','eos','vocab','prompt_phone_len',
                 'prompt_semantic_len','refer_frames','sv_dim','semantic_capacity','samples_per_semantic',
                 'audio_samples','text_capacity','decoder_tail_tokens','sample_rate'):

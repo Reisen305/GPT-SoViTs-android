@@ -57,6 +57,9 @@ def main() -> None:
     vits_path = manifest.get("vits_model_path", DEFAULT_VITS_PATH)
     manifest["vits_sha256"] = remote_sha(vits_path)
     print(f"vits_sha256: {manifest['vits_sha256']}  {vits_path}")
+    for tier in manifest.get("vits_tiers", []):
+        tier["sha256"] = remote_sha(tier["path"])
+        print(f"tier {tier['semantic_capacity']}: {tier['sha256']}  {tier['path']}")
     manifest["jni_sha256"] = installed_jni_sha()
     print(f"jni_sha256: {manifest['jni_sha256']}  installed ai.gsv.mobile")
     MANIFEST.write_text(

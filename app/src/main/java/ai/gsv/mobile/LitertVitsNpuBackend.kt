@@ -62,7 +62,7 @@ class LitertVitsNpuBackend : ExecutionBackend {
             File(runtimeDir, "libgsv_vits_jni.so"),
             File(runtimeDir, "libLiteRtDispatch_MediaTek.so"),
             File(runtimeDir, "libLiteRtCompilerPlugin_MediaTek.so"),
-        )
+        ) + manifest.vitsTiersOrFallback().map { File(it.path) }
     }
 }
 
@@ -70,10 +70,11 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     override val displayName = "Android CPU + LiteRT INT8 T2S + NPU VITS (experimental)"
 
     private val manifest = ModelRuntimeManager.load(model, LitertVitsNpuBackend.root)
+    private val vitsTiers = manifest.vitsTiersOrFallback().sortedBy { it.semanticCapacity }
+    private val vitsHandles = mutableMapOf<Int, Long>()
     private val environment = Environment.create()
     private val t2sModel: CompiledModel
     private var t2sHandle: Long = 0L
-    private var vitsHandle: Long = 0L
     private val bertModule: Module
     private val frontend: FullTextFrontend
     private val inputs: List<TensorBuffer>
@@ -101,7 +102,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             speakerEmbedding = readFloats(File(LitertVitsNpuBackend.root, "sv_emb.bin"))
             promptSemantic = readInts(File(LitertVitsNpuBackend.root, "prompt_semantic.bin")).map { it.toLong() }.toLongArray()
 
-            vitsHandle = createVitsRunner()
+            getVitsHandle(vitsTiers.last())
             verifyJniArtifact()
 
             require(inputs.size == 3 && outputs.size == 3) { "unexpected T2S signature" }
@@ -111,10 +112,12 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 "bad prompt semantic size ${promptSemantic.size}, expected ${manifest.promptSemanticLen}"
             }
             manifest.verifyArtifacts(LitertVitsNpuBackend.root)
+            vitsTiers.forEach { manifest.verifyTierArtifact(it) }
             warmUp()
         } catch (error: Throwable) {
             if (t2sHandle != 0L) runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
-            if (vitsHandle != 0L) runCatching { GsvVitsNative.nativeDestroy(vitsHandle) }
+            vitsHandles.values.forEach { handle -> runCatching { GsvVitsNative.nativeDestroy(handle) } }
+            vitsHandles.clear()
             runCatching { environment.close() }
             throw error
         }
@@ -139,8 +142,8 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         return handle
     }
 
-    private fun createVitsRunner(): Long {
-        val modelPath = File(manifest.vitsModelPath).absolutePath
+    private fun createVitsRunner(tier: VitsTier): Long {
+        val modelPath = File(tier.path).absolutePath
         val libraryDir = LitertVitsNpuBackend.runtimeDir.absolutePath
         val handle = try {
             GsvVitsNative.nativeCreateWithSpec(
@@ -150,17 +153,24 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 manifest.vocab,
                 manifest.referFrames,
                 manifest.svDim,
-                manifest.semanticCapacity,
-                manifest.audioSamples,
+                tier.semanticCapacity,
+                tier.audioSamples,
             )
         } catch (error: UnsatisfiedLinkError) {
-            require(LitertModelManifest.matchesLegacyVitsSpec(manifest)) {
-                "installed libgsv_vits_jni.so does not support manifest VITS shapes; rebuild the JNI library"
+            require(
+                LitertModelManifest.matchesLegacyVitsSpec(manifest) &&
+                    tier.semanticCapacity == LitertModelManifest.legacyDefaults.semanticCapacity,
+            ) {
+                "installed libgsv_vits_jni.so does not support this VITS tier; rebuild the JNI library"
             }
             GsvVitsNative.nativeCreate(modelPath, libraryDir)
         }
-        require(handle != 0L) { "native VITS runner failed" }
+        require(handle != 0L) { "native VITS runner failed for tier ${tier.semanticCapacity}" }
         return handle
+    }
+
+    private fun getVitsHandle(tier: VitsTier): Long = vitsHandles.getOrPut(tier.semanticCapacity) {
+        createVitsRunner(tier)
     }
 
     private fun verifyJniArtifact() {
@@ -409,7 +419,8 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     }
 
     private fun runVits(semantics: IntArray, textPadded: IntArray): FloatArray {
-        val capacity = manifest.semanticCapacity
+        val tier = manifest.selectVitsTier(semantics.size)
+        val capacity = tier.semanticCapacity
         val semanticPadded = IntArray(capacity) { 0 }
         semantics.take(capacity).forEachIndexed { index, value ->
             semanticPadded[index] = value
@@ -420,9 +431,9 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             if (index < semantics.size) 1f else 0f
         }
         val refMask = FloatArray(manifest.referFrames) { 1f }
-        val audio = FloatArray(manifest.audioSamples)
+        val audio = FloatArray(tier.audioSamples)
         GsvVitsNative.nativeRun(
-            vitsHandle,
+            getVitsHandle(tier),
             semanticPadded,
             textPadded,
             refer,
@@ -465,15 +476,16 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     }
 
     override fun debugVits(runs: Int): String {
-        val semantic = IntArray(manifest.semanticCapacity) { (it * 13 + 7) % manifest.vocab }
+        val tier = vitsTiers.last()
+        val semantic = IntArray(tier.semanticCapacity) { (it * 13 + 7) % manifest.vocab }
         val text = IntArray(manifest.textCapacity) { (it * 7 + 3) % 100 }
         val refMask = FloatArray(manifest.referFrames) { 1f }
-        val semMask = FloatArray(manifest.semanticCapacity) { 1f }
-        val audio = FloatArray(manifest.audioSamples)
+        val semMask = FloatArray(tier.semanticCapacity) { 1f }
+        val audio = FloatArray(tier.audioSamples)
         val durations = ArrayList<Long>(runs)
         repeat(maxOf(1, minOf(runs, 20))) {
             val start = System.currentTimeMillis()
-            GsvVitsNative.nativeRun(vitsHandle, semantic, text, refer, speakerEmbedding, refMask, semMask, audio)
+            GsvVitsNative.nativeRun(getVitsHandle(tier), semantic, text, refer, speakerEmbedding, refMask, semMask, audio)
             durations += System.currentTimeMillis() - start
         }
         return durations.joinToString(",")
@@ -489,10 +501,8 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
             t2sHandle = 0L
         }
-        if (vitsHandle != 0L) {
-            runCatching { GsvVitsNative.nativeDestroy(vitsHandle) }
-            vitsHandle = 0L
-        }
+        vitsHandles.values.forEach { handle -> runCatching { GsvVitsNative.nativeDestroy(handle) } }
+        vitsHandles.clear()
         environment.close()
     }
 
