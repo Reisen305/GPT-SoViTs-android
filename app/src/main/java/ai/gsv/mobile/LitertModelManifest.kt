@@ -43,6 +43,7 @@ internal data class LitertModelManifest(
     val frontendProfile: String,
     val referenceInput: String,
     val vitsModelPath: String = "/data/local/tmp/litert-cli/vits_litert_export_mask.tflite",
+    val vitsAccelerator: String = "npu",
     val vitsTiers: List<VitsTier> = emptyList(),
 ) {
     init {
@@ -191,6 +192,7 @@ internal data class LitertModelManifest(
                 frontendProfile = stringValue("frontend_profile", legacyDefaults.frontendProfile),
                 referenceInput = stringValue("reference_input", legacyDefaults.referenceInput),
                 vitsModelPath = stringValue("vits_model_path", legacyDefaults.vitsModelPath),
+                vitsAccelerator = stringValue("vits_accelerator", "npu").lowercase(),
                 vitsTiers = vitsTiers,
             )
         }

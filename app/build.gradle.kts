@@ -74,6 +74,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.28.0")
     implementation("com.qualcomm.qti:qnn-runtime:$qnnRuntimeVersion")
     implementation("com.google.ai.edge.litert:litert:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -67,9 +67,13 @@ class LitertVitsNpuBackend : ExecutionBackend {
 }
 
 private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionSession {
-    override val displayName = "Android CPU + LiteRT INT8 T2S + NPU VITS (experimental)"
-
     private val manifest = ModelRuntimeManager.load(model, LitertVitsNpuBackend.root)
+    override val displayName = if (manifest.vitsAccelerator == "gpu") {
+        "Android CPU + LiteRT INT8 T2S + GPU VITS (experimental)"
+    } else {
+        "Android CPU + LiteRT INT8 T2S + NPU VITS (experimental)"
+    }
+
     private val vitsTiers = manifest.vitsTiersOrFallback().sortedBy { it.semanticCapacity }
     private val vitsHandles = mutableMapOf<Int, Long>()
     private val environment = Environment.create()
@@ -145,8 +149,12 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private fun createVitsRunner(tier: VitsTier): Long {
         val modelPath = File(tier.path).absolutePath
         val libraryDir = LitertVitsNpuBackend.runtimeDir.absolutePath
+        val nativeMode = when (manifest.vitsAccelerator) {
+            "gpu" -> 7
+            else -> 0
+        }
         val handle = try {
-            GsvVitsNative.nativeCreateWithSpec(
+            GsvVitsNative.nativeCreateWithSpecEx(
                 modelPath,
                 libraryDir,
                 manifest.textCapacity,
@@ -155,6 +163,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 manifest.svDim,
                 tier.semanticCapacity,
                 tier.audioSamples,
+                nativeMode,
             )
         } catch (error: UnsatisfiedLinkError) {
             require(

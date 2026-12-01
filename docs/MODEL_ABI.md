@@ -123,3 +123,10 @@ consuming ops on CPU, which avoids a numerical failure while retaining the rest 
 partition. The marker step is idempotent and is run by `vits_export_zh.py` unless
 `--skip-mtk-cpu-fallback` is passed. After replacing VITS tiers, run
 `tools/litert/refresh-manifest-sha.py` to update the sha256 pins.
+
+`vits_accelerator` selects the VITS runtime path: `"npu"` uses the MediaTek NPU compiler plugin
+plus CPU fallback, while `"gpu"` uses the LiteRT GPU accelerator plus CPU fallback. GPU mode
+requires the separate `com.google.ai.edge.litert:litert-gpu` dependency so that
+`libLiteRtClGlAccelerator.so` is packaged with the app. The GPU path is currently preferred on
+MT6991 because the full fixed-shape VITS graph compiles successfully and is substantially faster
+than the NPU partition path.
