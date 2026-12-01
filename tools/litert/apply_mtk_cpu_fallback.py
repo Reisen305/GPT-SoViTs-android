@@ -25,17 +25,23 @@ def apply_fallback(src: Path, dst: Path, pattern: str = DEFAULT_PATTERN) -> int:
     data = src.read_bytes()
     model = schema.Model.GetRootAsModel(data, 0)
     obj = schema.ModelT.InitFromObj(model)
+    matched = 0
     marked = 0
     for subgraph in obj.subgraphs:
         for tensor in subgraph.tensors:
             name = tensor.name
             if isinstance(name, bytes):
                 name = name.decode("utf-8", errors="replace")
-            if pattern in name and MARKER not in name:
+            if pattern not in name:
+                continue
+            matched += 1
+            if MARKER not in name:
                 tensor.name = (name + ";" + MARKER).encode("utf-8")
                 marked += 1
-    if marked == 0:
+    if matched == 0:
         raise RuntimeError(f"no tensors matched {pattern!r} in {src}")
+    if marked == 0:
+        return 0
     builder = flatbuffers.Builder(len(data) + 256 * marked)
     builder.Finish(obj.Pack(builder), b"TFL3")
     dst.parent.mkdir(parents=True, exist_ok=True)

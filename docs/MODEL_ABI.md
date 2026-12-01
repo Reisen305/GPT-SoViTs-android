@@ -115,3 +115,11 @@ The Android LiteRT backends prefer this embedded section. They fall back to the 
 `litert-manifest.json` in the artifact root, and finally to the legacy hardcoded defaults, only
 when the section is absent. `tools/build_cpu_package.py --mtk-litert-manifest PATH` embeds the
 section during conversion.
+
+MT6991 VITS artifacts must be post-processed with
+`tools/litert/apply_mtk_cpu_fallback.py` before deployment. The script appends a
+`PReLU_prelu;5` marker to `Encoder_encoder2` tensor names; the MediaTek compiler plugin keeps the
+consuming ops on CPU, which avoids a numerical failure while retaining the rest of the NPU
+partition. The marker step is idempotent and is run by `vits_export_zh.py` unless
+`--skip-mtk-cpu-fallback` is passed. After replacing VITS tiers, run
+`tools/litert/refresh-manifest-sha.py` to update the sha256 pins.
