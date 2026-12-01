@@ -27,9 +27,9 @@
   ],
   "t2s_prefill_sha256": "72558f656f2be31e4ec750eff835b82761f11ae1887fea12ce6ab56be66786e9",
   "t2s_decode_sha256": "5df24aac1aadfabe98a21940b2c11fb051fb7b04cc5db3020b34b16482f8018d",
-  "vits_sha256": "56d816990448a1b37fadcb9ae80c1e1051b722f473ba9be5f514917c7b337e47",
+  "vits_sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd",
   "conditioning_sha256": "59720ed95e302dbc884bf181e2d1236a3baefd16867fb7319ca5e58f209c299a",
-  "jni_sha256": "8dc920b51b0173e3b52f59ce177e54990503c0abb1974d3d1de4dc57d9cd1ffd",
+  "jni_sha256": "1785ec979df991cd427a8699c9575b203c76e726b64fe4d620dfa3ad10597d07",
   "frontend_profile": "full-zh-en-g2pw-v3",
   "reference_input": "embedded",
   "vits_tiers": [
@@ -37,43 +37,43 @@
       "semantic_capacity": 40,
       "audio_samples": 51200,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_40.tflite",
-      "sha256": "e4b6d4470e59c9692126f01c9947086ef1477a4bac31bc7cb512add538024cbc"
+      "sha256": "3b39fd8060fb82fff84339c10bcd22c22e95390900cbc81ef3301ecaeb519e1c"
     },
     {
       "semantic_capacity": 60,
       "audio_samples": 76800,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_60.tflite",
-      "sha256": "3ce7bd086a5048bf2e71b34c44cedac285890db75ea22e75e8cb15feca2f3d5f"
+      "sha256": "f778d93117a105085efad1abaa90eeb70e6aa9d00d68f10dd73d0d4652fd3a5e"
     },
     {
       "semantic_capacity": 80,
       "audio_samples": 102400,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_80.tflite",
-      "sha256": "138176cb8478ee88622190f530ff1ab22a5372ac38dfd0481738bc710e858902"
+      "sha256": "b03de40d0dfbac97357dad7f23815a39fc3348e37d428ceb6f44c7e0285b331f"
     },
     {
       "semantic_capacity": 100,
       "audio_samples": 128000,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_100.tflite",
-      "sha256": "f681a19100347811fff19d2eddb0f0e6c9b51f0ceeacdb5c9af1296ae231198d"
+      "sha256": "2a1b75d919c6f066745744a4761c7829d82c5cd749f4f620edda8bcc29170a36"
     },
     {
       "semantic_capacity": 120,
       "audio_samples": 153600,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_120.tflite",
-      "sha256": "cb0d749a9684f8a8928c0acd8d77f9288b4977bc6e819008c9ce9b07dbe994ad"
+      "sha256": "9f15e2f103194c27ddc9a5f0de7046222783a555aadaa94dae803f1eb34f41a1"
     },
     {
       "semantic_capacity": 140,
       "audio_samples": 179200,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_140.tflite",
-      "sha256": "099d4379438569855c75bfdb20b161a1d807206a0460e0daf921a45ab27f84cd"
+      "sha256": "175f3b6307f942056eb2c0fa95624d281393e299a14b9a19087ff0409aa3b5e0"
     },
     {
       "semantic_capacity": 160,
       "audio_samples": 204800,
       "path": "/data/local/tmp/litert-cli/vits_muxueer_160.tflite",
-      "sha256": "56d816990448a1b37fadcb9ae80c1e1051b722f473ba9be5f514917c7b337e47"
+      "sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd"
     }
   ]
 }
