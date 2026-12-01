@@ -59,6 +59,12 @@ class LocalOpenAiServer(
             session.method == Method.GET && session.uri == "/character_list" -> characterListResponse()
             session.method == Method.GET && session.uri.startsWith("/debug/vits-bench") ->
                 newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, debugVits(session.parameters["runs"]?.firstOrNull()?.toIntOrNull() ?: 5))
+            session.method == Method.GET && session.uri.startsWith("/debug/vits-refine") ->
+                newFixedLengthResponse(
+                    Response.Status.OK,
+                    MIME_PLAINTEXT,
+                    VitsRefineProbe.run(session.parameters["tier"]?.firstOrNull()?.toIntOrNull() ?: 160),
+                )
             session.method == Method.POST && session.uri == "/tts" -> gsvSpeechResponse(session)
             session.method == Method.GET && session.uri == "/v1/models" -> modelsResponse()
             session.method == Method.POST && session.uri == "/v1/audio/speech" -> speechResponse(session)
