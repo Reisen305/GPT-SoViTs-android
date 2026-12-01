@@ -20,13 +20,13 @@ internal object VitsRefineProbe {
             .addPositionalInputShape(listOf(1, manifest.svDim))
             .addPositionalInputShape(listOf(1, 1, manifest.referFrames))
 
-        val options = CompiledModel.Options(setOf(Accelerator.NPU)).apply {
+        val options = CompiledModel.Options(setOf(Accelerator.NPU, Accelerator.CPU)).apply {
             this.compilerOptions = compilerOptions
-            disableAutoFallbackToCpu()
         }
+        val nativeLibDir = File(GsvVitsNative.nativeLibraryPath()).parentFile.absolutePath
         val envOptions = mapOf(
-            Environment.Option.CompilerPluginLibraryDir to LitertVitsNpuBackend.runtimeDir.absolutePath,
-            Environment.Option.DispatchLibraryDir to LitertVitsNpuBackend.runtimeDir.absolutePath,
+            Environment.Option.CompilerPluginLibraryDir to nativeLibDir,
+            Environment.Option.DispatchLibraryDir to nativeLibDir,
         )
 
         var environment: Environment? = null
