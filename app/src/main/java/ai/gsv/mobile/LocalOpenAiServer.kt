@@ -59,12 +59,34 @@ class LocalOpenAiServer(
             session.method == Method.GET && session.uri == "/character_list" -> characterListResponse()
             session.method == Method.GET && session.uri.startsWith("/debug/vits-bench") ->
                 newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, debugVits(session.parameters["runs"]?.firstOrNull()?.toIntOrNull() ?: 5))
-            session.method == Method.GET && session.uri.startsWith("/debug/vits-refine") ->
+            session.method == Method.GET && session.uri.startsWith("/debug/vits-refine") -> {
+                val tier = session.parameters["tier"]?.firstOrNull()?.toIntOrNull() ?: 160
+                val semanticLength = session.parameters["len"]?.firstOrNull()?.toIntOrNull() ?: tier
+                val accel = session.parameters["accel"]?.firstOrNull()?.lowercase()
+                val nativeMode = when (accel) {
+                    "cpu-builtin" -> 1
+                    "cpu-reference" -> 2
+                    "cpu-noshape" -> 3
+                    "cpu-builtin-noshape" -> 4
+                    "cpu-reference-noshape" -> 5
+                    "tflite" -> -1
+                    else -> 0
+                }
+                val accelerators = when (accel) {
+                    "cpu" -> setOf(com.google.ai.edge.litert.Accelerator.CPU)
+                    "gpu" -> setOf(
+                        com.google.ai.edge.litert.Accelerator.GPU,
+                        com.google.ai.edge.litert.Accelerator.CPU,
+                    )
+                    "npu" -> setOf(com.google.ai.edge.litert.Accelerator.NPU, com.google.ai.edge.litert.Accelerator.CPU)
+                    else -> setOf(com.google.ai.edge.litert.Accelerator.NPU, com.google.ai.edge.litert.Accelerator.CPU)
+                }
                 newFixedLengthResponse(
                     Response.Status.OK,
                     MIME_PLAINTEXT,
-                    VitsRefineProbe.run(session.parameters["tier"]?.firstOrNull()?.toIntOrNull() ?: 160),
+                    VitsRefineProbe.run(tier, accelerators, nativeMode, semanticLength),
                 )
+            }
             session.method == Method.POST && session.uri == "/tts" -> gsvSpeechResponse(session)
             session.method == Method.GET && session.uri == "/v1/models" -> modelsResponse()
             session.method == Method.POST && session.uri == "/v1/audio/speech" -> speechResponse(session)

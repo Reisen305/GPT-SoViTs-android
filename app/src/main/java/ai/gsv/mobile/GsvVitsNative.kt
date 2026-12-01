@@ -16,6 +16,37 @@ object GsvVitsNative {
         semanticCapacity: Int,
         audioSamples: Int,
     ): Long
+    external fun nativeCreateWithSpecEx(
+        modelPath: String,
+        libraryDir: String,
+        textCapacity: Int,
+        referRows: Int,
+        referFrames: Int,
+        svDim: Int,
+        semanticCapacity: Int,
+        audioSamples: Int,
+        mode: Int,
+    ): Long
+    external fun nativeCreateTfLite(
+        modelPath: String,
+        textCapacity: Int,
+        referRows: Int,
+        referFrames: Int,
+        svDim: Int,
+        semanticCapacity: Int,
+        audioSamples: Int,
+    ): Long
+    external fun nativeRunTfLite(
+        handle: Long,
+        semanticLength: Int,
+        semantic: IntArray,
+        text: IntArray,
+        refer: FloatArray,
+        sv: FloatArray,
+        mask: FloatArray,
+        output: FloatArray,
+    )
+    external fun nativeDestroyTfLite(handle: Long)
     external fun nativeLibraryPath(): String
     external fun nativeRun(
         handle: Long,
