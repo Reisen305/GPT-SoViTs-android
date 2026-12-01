@@ -29,7 +29,7 @@
   "t2s_decode_sha256": "5df24aac1aadfabe98a21940b2c11fb051fb7b04cc5db3020b34b16482f8018d",
   "vits_sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd",
   "conditioning_sha256": "59720ed95e302dbc884bf181e2d1236a3baefd16867fb7319ca5e58f209c299a",
-  "jni_sha256": "fd4abe44d65f5396d5c5d3b499d561990948ff6d70cc39d2660b8d21d6b49268",
+  "jni_sha256": "f74a3e97afd6e4fe86243335246530f4acfc2d0fb75a5630b18f47305ce6b255",
   "frontend_profile": "full-zh-en-g2pw-v3",
   "reference_input": "embedded",
   "vits_tiers": [
@@ -76,5 +76,6 @@
       "sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd"
     }
   ],
-  "vits_accelerator": "gpu"
+  "vits_accelerator": "gpu",
+  "t2s_step_sha256": "32e9a33cb761e702b3da118b1dd1ca76e37aecf9092f860ed9d0fc5682efeabc"
 }

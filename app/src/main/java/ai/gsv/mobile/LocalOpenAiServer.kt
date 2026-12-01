@@ -70,11 +70,19 @@ class LocalOpenAiServer(
                     "cpu-builtin-noshape" -> 4
                     "cpu-reference-noshape" -> 5
                     "tflite" -> -1
+                    "gpu-native" -> 7
+                    "gpu-native-noshape" -> 8
                     else -> 0
                 }
                 val accelerators = when (accel) {
                     "cpu" -> setOf(com.google.ai.edge.litert.Accelerator.CPU)
+                    "gpu-only" -> setOf(com.google.ai.edge.litert.Accelerator.GPU)
                     "gpu" -> setOf(
+                        com.google.ai.edge.litert.Accelerator.GPU,
+                        com.google.ai.edge.litert.Accelerator.CPU,
+                    )
+                    "npu-gpu" -> setOf(
+                        com.google.ai.edge.litert.Accelerator.NPU,
                         com.google.ai.edge.litert.Accelerator.GPU,
                         com.google.ai.edge.litert.Accelerator.CPU,
                     )
@@ -153,10 +161,13 @@ class LocalOpenAiServer(
 
     private fun gsvSpeechResponse(session: IHTTPSession): Response {
         val body = readJsonBody(session)
-        proxyComputerSpeech(body)?.let { return it }
+        val forceLocal = session.parameters["local"]?.firstOrNull()?.equals("1", ignoreCase = true) == true
+        if (!forceLocal) proxyComputerSpeech(body)?.let { return it }
         val json = runCatching { JSONObject(body) }
             .getOrElse { throw IllegalArgumentException("request body must be valid JSON") }
         val text = sanitizeGsvText(json.optString("text"))
+        val topKOverride = session.parameters["topk"]?.firstOrNull()?.toIntOrNull()
+        if (topKOverride != null) require(topKOverride in 1..100) { "topk must be 1..100" }
         if (text.isEmpty()) {
             val silent = silenceWav()
             return cors(newFixedLengthResponse(Response.Status.OK, "audio/wav", ByteArrayInputStream(silent), silent.size.toLong())).apply {
@@ -172,7 +183,7 @@ class LocalOpenAiServer(
             options = SynthesisOptions(
                 temperature = json.number("temperature", 0.6).toFloat(),
                 topP = json.number("top_p", 0.6).toFloat(),
-                topK = json.integer("top_k", 20),
+                topK = topKOverride ?: json.integer("top_k", 20),
                 repetitionPenalty = 1.35f,
                 speedFactor = json.number("speed_factor", 1.0).toFloat(),
                 sampleSteps = 32,
@@ -617,6 +628,7 @@ class LocalOpenAiServer(
                         { closed },
                     )
                 } catch (error: Throwable) {
+                    android.util.Log.e("GSV_PIPELINE", "batch synthesis failed", error)
                     producerFailure = error
                 } finally {
                     producerDone = true

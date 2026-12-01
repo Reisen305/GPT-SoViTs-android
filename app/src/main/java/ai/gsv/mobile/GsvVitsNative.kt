@@ -92,5 +92,30 @@ object GsvVitsNative {
 
     external fun nativeDestroyT2s(handle: Long)
 
+    external fun nativeCreateT2sStep(
+        modelPath: String,
+        layers: Int,
+        compactLength: Int,
+        cacheLength: Int,
+        hidden: Int,
+        numThreads: Int,
+        kernelMode: Int,
+    ): Long
+    external fun nativeRunT2sStep(
+        handle: Long,
+        y: LongArray,
+        keyFlat: FloatArray,
+        valueFlat: FloatArray,
+        topK: Int,
+        temperature: Float,
+        topP: Float,
+        repetitionPenalty: Float,
+        maxSteps: Int,
+        eos: Int,
+        seed: Int,
+        generated: IntArray,
+    ): Int
+    external fun nativeDestroyT2sStep(handle: Long)
+
     external fun nativeDestroy(handle: Long)
 }

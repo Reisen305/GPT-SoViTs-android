@@ -282,7 +282,7 @@ internal class EnglishFrontend(private val root: File) {
 
         fun predict(word: String): List<String> {
             val encEmb = array("enc_emb")
-            var hidden = FloatArray(128)
+            var hidden = FloatArray(array("enc_w_hh").shape[1])
             val characters = word.map { graphemeIds[it] ?: 1 } + 2
             characters.forEach { id ->
                 hidden = gruCell(
@@ -331,7 +331,9 @@ internal class EnglishFrontend(private val root: File) {
         }
 
         private fun linear(input: FloatArray, weights: ArrayValue, bias: ArrayValue): FloatArray {
-            require(weights.shape.size == 2 && weights.shape[1] == input.size)
+            require(weights.shape.size == 2 && weights.shape[1] == input.size) {
+                "English G2P linear mismatch: input=${input.size} weights=${weights.shape.contentToString()} bias=${bias.shape.contentToString()}"
+            }
             val rows = weights.shape[0]
             return FloatArray(rows) { row ->
                 var value = bias.values[row]

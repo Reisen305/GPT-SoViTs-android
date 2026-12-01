@@ -79,6 +79,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private val environment = Environment.create()
     private val t2sModel: CompiledModel
     private var t2sHandle: Long = 0L
+    private var t2sStepHandle: Long = 0L
     private val bertModule: Module
     private val frontend: FullTextFrontend
     private val inputs: List<TensorBuffer>
@@ -99,7 +100,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             )
             inputs = t2sModel.createInputBuffers()
             outputs = t2sModel.createOutputBuffers()
-            t2sHandle = createT2sRunner()
+            createT2sRunner()
             bertModule = Module.load(model.runtimeFile("runtime/bert.pt").path)
             frontend = FullTextFrontend(model.runtimeFile("runtime/frontend"))
             refer = readFloats(File(LitertVitsNpuBackend.root, "refer.bin"))
@@ -128,6 +129,26 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     }
 
     private fun createT2sRunner(): Long {
+        val stepPath = File(LitertVitsNpuBackend.root, "t2s_step_pos_c502.tflite")
+        if (stepPath.isFile) {
+            runCatching {
+                t2sStepHandle = GsvVitsNative.nativeCreateT2sStep(
+                    stepPath.path,
+                    manifest.layers,
+                    manifest.compactLength,
+                    manifest.compactLength + manifest.semanticCapacity,
+                    manifest.hidden,
+                    4,
+                    0,  // kLiteRtCpuKernelModeDelegate
+                )
+                require(t2sStepHandle != 0L) { "native T2S step runner failed" }
+                Log.i("GSV_T2S_STEP", "created ${stepPath.path}")
+                return t2sStepHandle
+            }.onFailure { error ->
+                t2sStepHandle = 0L
+                Log.w("GSV_T2S_STEP", "fallback to TorchScript", error)
+            }
+        }
         val modulePath = File(LitertVitsNpuBackend.root, "t2s_litert.pt").path
         val handle = try {
             GsvVitsNative.nativeCreateT2sWithSpec(
@@ -143,6 +164,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             GsvVitsNative.nativeCreateT2s(modulePath)
         }
         require(handle != 0L) { "native T2S runner failed" }
+        t2sHandle = handle
         return handle
     }
 
@@ -205,19 +227,37 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val valueFlat = outputs[2].readFloat()
 
         val options = SynthesisOptions()
-        GsvVitsNative.nativeRunT2s(
-            t2sHandle,
-            LongArray(promptSemantic.size + 1),
-            keyFlat,
-            valueFlat,
-            options.topK,
-            options.temperature,
-            options.topP,
-            options.repetitionPenalty,
-            maxSteps = 2,
-            eos = manifest.eos,
-            generated = IntArray(2),
-        )
+        val y = LongArray(promptSemantic.size + 1)
+        if (t2sStepHandle != 0L) {
+            GsvVitsNative.nativeRunT2sStep(
+                t2sStepHandle,
+                y,
+                keyFlat,
+                valueFlat,
+                options.topK,
+                options.temperature,
+                options.topP,
+                options.repetitionPenalty,
+                maxSteps = 2,
+                eos = manifest.eos,
+                seed = 7,
+                generated = IntArray(2),
+            )
+        } else {
+            GsvVitsNative.nativeRunT2s(
+                t2sHandle,
+                y,
+                keyFlat,
+                valueFlat,
+                options.topK,
+                options.temperature,
+                options.topP,
+                options.repetitionPenalty,
+                maxSteps = 2,
+                eos = manifest.eos,
+                generated = IntArray(2),
+            )
+        }
         Log.i("GSV_LITERT", "T2S warm-up OK (LiteRT + 2 native steps)")
     }
 
@@ -396,19 +436,36 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val generated = IntArray(manifest.semanticCapacity)
         val semantics = TimingContext.measure("t2s.steps") {
             val stepsStart = System.currentTimeMillis()
-            val count = GsvVitsNative.nativeRunT2s(
-                t2sHandle,
-                yValues,
-                keyFlat,
-                valueFlat,
-                request.options.topK,
-                request.options.temperature,
-                request.options.topP,
-                request.options.repetitionPenalty,
-                manifest.semanticCapacity,
-                manifest.eos,
-                generated,
-            )
+            val count = if (t2sStepHandle != 0L) {
+                GsvVitsNative.nativeRunT2sStep(
+                    t2sStepHandle,
+                    yValues,
+                    keyFlat,
+                    valueFlat,
+                    request.options.topK,
+                    request.options.temperature,
+                    request.options.topP,
+                    request.options.repetitionPenalty,
+                    manifest.semanticCapacity,
+                    manifest.eos,
+                    request.seed.toInt(),
+                    generated,
+                )
+            } else {
+                GsvVitsNative.nativeRunT2s(
+                    t2sHandle,
+                    yValues,
+                    keyFlat,
+                    valueFlat,
+                    request.options.topK,
+                    request.options.temperature,
+                    request.options.topP,
+                    request.options.repetitionPenalty,
+                    manifest.semanticCapacity,
+                    manifest.eos,
+                    generated,
+                )
+            }
             val stepsMs = System.currentTimeMillis() - stepsStart
             Log.i("GSV_T2S", "native_steps=$count total_ms=$stepsMs output=$index")
             if (count >= 4) {
@@ -506,6 +563,10 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         t2sModel.close()
         runCatching { bertModule.destroy() }
         runCatching { frontend.close() }
+        if (t2sStepHandle != 0L) {
+            runCatching { GsvVitsNative.nativeDestroyT2sStep(t2sStepHandle) }
+            t2sStepHandle = 0L
+        }
         if (t2sHandle != 0L) {
             runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
             t2sHandle = 0L

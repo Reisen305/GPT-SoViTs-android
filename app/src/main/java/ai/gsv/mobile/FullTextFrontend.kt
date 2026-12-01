@@ -80,7 +80,7 @@ internal class FullTextFrontend(
         require(phones.isNotEmpty()) { "text has no supported symbols for language=$language" }
         spans.forEach { span ->
             require(span.phoneOffset >= 0 && span.phoneOffset + span.phoneCount <= phones.size) {
-                "frontend BERT span is outside the phone sequence"
+                "frontend BERT span is outside the phone sequence: span=$span phones=${phones.size} text=$text"
             }
         }
         return Prepared(normalized.toString(), phones.toLongArray(), spans)

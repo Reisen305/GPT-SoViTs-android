@@ -19,6 +19,7 @@ MANIFEST = APP_ROOT / "tools" / "litert" / "litert-manifest.json"
 DEVICE_FILES = {
     "t2s_prefill_sha256": "/sdcard/models/gs/litert/t2s_int8.tflite",
     "t2s_decode_sha256": "/sdcard/models/gs/litert/t2s_litert.pt",
+    "t2s_step_sha256": "/sdcard/models/gs/litert/t2s_step_pos_c502.tflite",
     "conditioning_sha256": "/sdcard/models/gs/litert/prompt_semantic.bin",
 }
 DEFAULT_VITS_PATH = "/data/local/tmp/litert-cli/vits_litert_export_mask.tflite"

@@ -37,6 +37,7 @@ internal data class LitertModelManifest(
     val silenceTokens: Set<Int>,
     val t2sPrefillSha: String,
     val t2sDecodeSha: String,
+    val t2sStepSha: String = "",
     val vitsSha: String,
     val conditioningSha: String,
     val jniSha: String,
@@ -74,6 +75,7 @@ internal data class LitertModelManifest(
     fun verifyArtifacts(root: File) {
         verifySha(File(root, "t2s_int8.tflite"), t2sPrefillSha)
         verifySha(File(root, "t2s_litert.pt"), t2sDecodeSha)
+        verifySha(File(root, "t2s_step_pos_c502.tflite"), t2sStepSha)
         verifySha(File(vitsModelPath), vitsSha)
         verifySha(File(root, "prompt_semantic.bin"), conditioningSha)
     }
@@ -186,6 +188,7 @@ internal data class LitertModelManifest(
                 silenceTokens = silenceTokens,
                 t2sPrefillSha = stringValue("t2s_prefill_sha256", ""),
                 t2sDecodeSha = stringValue("t2s_decode_sha256", ""),
+                t2sStepSha = stringValue("t2s_step_sha256", ""),
                 vitsSha = stringValue("vits_sha256", ""),
                 conditioningSha = stringValue("conditioning_sha256", ""),
                 jniSha = stringValue("jni_sha256", ""),
