@@ -11,6 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
@@ -56,6 +57,12 @@ class LocalOpenAiServer(
         when {
             session.method == Method.OPTIONS -> cors(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""))
             session.method == Method.GET && session.uri == "/health" -> healthResponse()
+            session.method == Method.GET && session.uri == "/debug/perf-stats" ->
+                newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, PerfStats.snapshot().toString(2))
+            session.method == Method.GET && session.uri == "/debug/perf-reset" -> {
+                PerfStats.reset()
+                newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "ok")
+            }
             session.method == Method.GET && session.uri == "/character_list" -> characterListResponse()
             session.method == Method.GET && session.uri.startsWith("/debug/vits-bench") ->
                 newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, debugVits(session.parameters["runs"]?.firstOrNull()?.toIntOrNull() ?: 5))
@@ -160,6 +167,7 @@ class LocalOpenAiServer(
     }
 
     private fun gsvSpeechResponse(session: IHTTPSession): Response {
+        val requestStartNanos = System.nanoTime()
         val body = readJsonBody(session)
         val forceLocal = session.parameters["local"]?.firstOrNull()?.equals("1", ignoreCase = true) == true
         if (!forceLocal) proxyComputerSpeech(body)?.let { return it }
@@ -175,6 +183,7 @@ class LocalOpenAiServer(
                 addHeader("X-GSV-Backend", "android-local")
             }
         }
+        val ttfaCold = PerfStats.nextRequestIsCold()
         awaitLocalReady()
         val request = SynthesisRequest(
             text = text,
@@ -196,6 +205,13 @@ class LocalOpenAiServer(
             val output = File(outputDir, "gsvi-${UUID.randomUUID()}.wav")
             return try {
                 val result = synthesize(request, output)
+                PerfStats.recordWavSha(PerfStats.sha256(result.readBytes()))
+                val ttfaMs = (System.nanoTime() - requestStartNanos) / 1_000_000.0
+                PerfStats.recordTtfa(ttfaMs, ttfaCold)
+                android.util.Log.i(
+                    "GSV_TIMING",
+                    "stage=ttfa phase=end duration_ms=$ttfaMs sentences=1 mode=single ok=true",
+                )
                 val timing = File("${result.path}.timing.json")
                 val stream = object : FileInputStream(result) {
                     override fun close() {
@@ -220,6 +236,8 @@ class LocalOpenAiServer(
         // Multiple sentences: stream each sentence as soon as it is synthesized,
         // so BVoice receives audio well within its 60s read timeout.
         val stream = StreamingSentenceWav(
+            requestStartNanos = requestStartNanos,
+            ttfaCold = ttfaCold,
             sentences = sentences,
             baseRequest = request,
             outputDir = outputDir,
@@ -517,6 +535,8 @@ class LocalOpenAiServer(
      * is needed.
      */
     private class StreamingSentenceWav(
+        private val requestStartNanos: Long,
+        private val ttfaCold: Boolean,
         private val sentences: List<String>,
         private val baseRequest: SynthesisRequest,
         private val outputDir: File,
@@ -534,6 +554,8 @@ class LocalOpenAiServer(
         private var sampleRate = 32_000
         private var finished = false
         private var closed = false
+        private var ttfaLogged = false
+        private val wavDigest = MessageDigest.getInstance("SHA-256")
 
         private val batchRequests = sentences.map { baseRequest.copy(text = it, seed = 7L) }
         private val resultQueue = LinkedBlockingQueue<BatchResult>()
@@ -552,15 +574,26 @@ class LocalOpenAiServer(
             if (wavHeader == null) {
                 // First read: synthesize first sentence, then emit the WAV header.
                 if (!advance()) return -1
+                if (!ttfaLogged) {
+                    ttfaLogged = true
+                    val ttfaMs = (System.nanoTime() - requestStartNanos) / 1_000_000.0
+                    PerfStats.recordTtfa(ttfaMs, ttfaCold)
+                    android.util.Log.i(
+                        "GSV_TIMING",
+                        "stage=ttfa phase=end duration_ms=$ttfaMs sentences=${sentences.size} mode=stream ok=true",
+                    )
+                }
                 val h = header ?: return -1
                 val count = minOf(length, h.size - headerPos)
                 System.arraycopy(h, headerPos, buffer, offset, count)
+                wavDigest.update(buffer, offset, count)
                 headerPos += count
                 return count
             }
             if (headerPos < wavHeader.size) {
                 val count = minOf(length, wavHeader.size - headerPos)
                 System.arraycopy(wavHeader, headerPos, buffer, offset, count)
+                wavDigest.update(buffer, offset, count)
                 headerPos += count
                 return count
             }
@@ -569,6 +602,7 @@ class LocalOpenAiServer(
             }
             val count = minOf(length, pcm.size - pcmPos)
             System.arraycopy(pcm, pcmPos, buffer, offset, count)
+            wavDigest.update(buffer, offset, count)
             pcmPos += count
             return count
         }
@@ -639,16 +673,21 @@ class LocalOpenAiServer(
 
         private fun awaitBatchResult(): ByteArray? {
             while (true) {
+                val waitStartNs = System.nanoTime()
                 val item = resultQueue.poll(1, TimeUnit.SECONDS)
+                val waitMs = (System.nanoTime() - waitStartNs) / 1_000_000.0
                 if (item == null) {
+                    PerfStats.recordFallback("queue_wait_timeout")
                     producerFailure?.let { throw it }
                     if (producerDone && resultQueue.isEmpty()) return null
                     continue
                 }
                 if (item.index < 0) {
+                    PerfStats.recordQueueWait(waitMs, "producer_done")
                     producerFailure?.let { throw it }
                     return null
                 }
+                PerfStats.recordQueueWait(waitMs, "vits_result")
                 return item.wav
             }
         }
@@ -665,6 +704,7 @@ class LocalOpenAiServer(
             try {
                 super.close()
             } finally {
+                PerfStats.recordWavSha(wavDigest.digest().joinToString("") { "%02x".format(it) })
                 onFinish()
             }
         }

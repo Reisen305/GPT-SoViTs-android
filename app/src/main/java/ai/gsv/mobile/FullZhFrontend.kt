@@ -33,6 +33,11 @@ class FullZhFrontend(
     private val vocab = config.getJSONObject("vocab").let { source -> HashMap<String, Int>(source.length()).apply {
         source.keys().forEach { put(it, source.getInt(it)) }
     } }
+    private val pinyinCache = object : LinkedHashMap<String, List<String>>(128, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<String>>?,
+        ): Boolean = size > 128
+    }
     private val unknownId = requireNotNull(vocab[config.getString("unk_token")])
     private val prefix = config.getString("continuing_prefix")
     private val maxWordLength = config.getInt("max_input_chars_per_word")
@@ -104,7 +109,13 @@ class FullZhFrontend(
 
     fun prepare(original:String):Prepared{
         val normalized=TimingContext.measure("frontend.normalize") { normalizer.normalize(original) }
-        val pinyin=TimingContext.measure("frontend.final_pinyin") { finalPinyin(normalized) }
+        val pinyin=TimingContext.measure("frontend.final_pinyin") {
+            val cached=synchronized(pinyinCache) { pinyinCache[normalized] }
+            PerfStats.recordCache("g2pw", cached != null)
+            cached ?: finalPinyin(normalized).also { computed ->
+                synchronized(pinyinCache) { pinyinCache[normalized] = computed }
+            }
+        }
         val cps=normalized.codePoints().toArray();require(pinyin.size==cps.size){"frontend alignment mismatch"}
         return TimingContext.measure("frontend.phone_pack") {
             val phones=ArrayList<Long>();val counts=IntArray(cps.size);val mask=ArrayList<Float>();val tokens=LongArray(cps.size+2);tokens[0]=requireNotNull(vocab["[CLS]"]).toLong();tokens[tokens.lastIndex]=requireNotNull(vocab["[SEP]"]).toLong()

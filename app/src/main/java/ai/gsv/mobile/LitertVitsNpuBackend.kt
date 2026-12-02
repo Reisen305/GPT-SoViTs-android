@@ -87,11 +87,17 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private val refer: FloatArray
     private val speakerEmbedding: FloatArray
     private val promptSemantic: LongArray
+    private val bertCache = object : LinkedHashMap<String, FloatArray>(128, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, FloatArray>?,
+        ): Boolean = size > 128
+    }
 
     init {
         try {
+            GsvPerfConfig.load(LitertVitsNpuBackend.root)
             val options = CompiledModel.Options(Accelerator.CPU).apply {
-                cpuOptions = CompiledModel.CpuOptions(4, 0x23, null)
+                cpuOptions = CompiledModel.CpuOptions(GsvPerfConfig.prefillThreads, 0x23, null)
             }
             t2sModel = CompiledModel.create(
                 File(LitertVitsNpuBackend.root, "t2s_int8.tflite").absolutePath,
@@ -138,7 +144,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                     manifest.compactLength,
                     manifest.compactLength + manifest.semanticCapacity,
                     manifest.hidden,
-                    4,
+                    GsvPerfConfig.t2sThreads,
                     0,  // kLiteRtCpuKernelModeDelegate
                 )
                 require(t2sStepHandle != 0L) { "native T2S step runner failed" }
@@ -146,6 +152,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 return t2sStepHandle
             }.onFailure { error ->
                 t2sStepHandle = 0L
+                PerfStats.recordFallback("t2s_step_to_torchscript")
                 Log.w("GSV_T2S_STEP", "fallback to TorchScript", error)
             }
         }
@@ -188,6 +195,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 nativeMode,
             )
         } catch (error: UnsatisfiedLinkError) {
+            PerfStats.recordFallback("vits_legacy_jni")
             require(
                 LitertModelManifest.matchesLegacyVitsSpec(manifest) &&
                     tier.semanticCapacity == LitertModelManifest.legacyDefaults.semanticCapacity,
@@ -259,6 +267,19 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             )
         }
         Log.i("GSV_LITERT", "T2S warm-up OK (LiteRT + 2 native steps)")
+        if (GsvPerfConfig.vitsWarmup) {
+            vitsTiers.forEach { tier ->
+                val dummySemantics = IntArray(tier.semanticCapacity) { 0 }
+                val dummyText = IntArray(manifest.textCapacity) { 0 }
+                val audio = TimingContext.measure("vits.warmup") {
+                    runVits(dummySemantics, dummyText)
+                }
+                Log.i(
+                    "GSV_LITERT",
+                    "VITS warm-up OK tier=${tier.semanticCapacity} samples=${audio.size}",
+                )
+            }
+        }
     }
 
     override fun synthesize(request: SynthesisRequest, output: File): File {
@@ -297,6 +318,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
 
         // Capacity 1 lets T2S start sentence i+1 while VITS is still rendering i.
         val semanticQueue = ArrayBlockingQueue<T2sEvent>(1)
+        val batchStartNs = System.nanoTime()
         val failure = AtomicReference<Throwable?>(null)
         val t2sExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "gsv-t2s-worker") }
         val vitsExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "gsv-vits-worker") }
@@ -307,7 +329,9 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                     if (shouldStop()) break
                     val trace = TimingTrace("synthesis.litert.t2s", outputs[index])
                     val prepared = runT2s(index, request, outputs[index], trace)
+                    PerfStats.recordProducerComplete((System.nanoTime() - batchStartNs) / 1_000_000.0)
                     semanticQueue.put(T2sEvent.Item(prepared))
+                    PerfStats.recordQueueDepth(semanticQueue.size, "producer_put")
                 }
                 semanticQueue.put(T2sEvent.Done)
             } catch (error: Throwable) {
@@ -319,7 +343,11 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val vitsFuture = vitsExecutor.submit {
             try {
                 while (true) {
-                    when (val event = semanticQueue.take()) {
+                    val waitStartNs = System.nanoTime()
+                    val event = semanticQueue.take()
+                    PerfStats.recordQueueWait((System.nanoTime() - waitStartNs) / 1_000_000.0, "t2s_to_vits")
+                    PerfStats.recordQueueDepth(semanticQueue.size, "consumer_take")
+                    when (event) {
                         T2sEvent.Done -> break
                         is T2sEvent.Failed -> {
                             failure.compareAndSet(null, event.error)
@@ -389,13 +417,20 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val bertFeatures = TimingContext.measure("bert.inference") {
             val features = FloatArray(prepared.phoneIds.size * 1024)
             prepared.bertSpans.forEach { span ->
-                val shape = longArrayOf(1, span.tokenIds.size.toLong())
-                val result = bertModule.forward(
-                    IValue.from(Tensor.fromBlob(span.tokenIds, shape)),
-                    IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 1L }, shape)),
-                    IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 0L }, shape)),
-                    IValue.from(Tensor.fromBlob(span.word2ph, longArrayOf(span.word2ph.size.toLong()))),
-                ).toTensor().dataAsFloatArray
+                val key = span.tokenIds.contentToString() + "|" + span.word2ph.contentToString()
+                val cached = synchronized(bertCache) { bertCache[key] }
+                PerfStats.recordCache("bert", cached != null)
+                val result = cached ?: run {
+                    val shape = longArrayOf(1, span.tokenIds.size.toLong())
+                    val computed = bertModule.forward(
+                        IValue.from(Tensor.fromBlob(span.tokenIds, shape)),
+                        IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 1L }, shape)),
+                        IValue.from(Tensor.fromBlob(LongArray(span.tokenIds.size) { 0L }, shape)),
+                        IValue.from(Tensor.fromBlob(span.word2ph, longArrayOf(span.word2ph.size.toLong()))),
+                    ).toTensor().dataAsFloatArray
+                    synchronized(bertCache) { bertCache[key] = computed }
+                    computed
+                }
                 require(result.size == span.phoneCount * 1024) { "BERT output size mismatch" }
                 result.copyInto(features, span.phoneOffset * 1024)
             }
@@ -476,6 +511,11 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             InferenceProgressBus.report(count, manifest.semanticCapacity)
             val result = generated.copyOfRange(0, count).toMutableList()
             if (result.isEmpty()) result += 0
+            PerfStats.recordTokenHash(
+                PerfStats.sha256(request.text.toByteArray()).take(16),
+                count,
+                PerfStats.sha256(result.toIntArray()),
+            )
             result
         }
 

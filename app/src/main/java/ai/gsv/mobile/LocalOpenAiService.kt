@@ -47,6 +47,7 @@ class LocalOpenAiService : Service() {
         }
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, notification(port))
+        PerfSampler.start(applicationContext)
         runCatching {
             server?.stop()
             LocalOpenAiServer(
@@ -98,6 +99,7 @@ class LocalOpenAiService : Service() {
     override fun onDestroy() {
         server?.stop()
         server = null
+        PerfSampler.stop()
         GsvRuntime.apiEndpoint = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         GsvRuntime.releaseService()

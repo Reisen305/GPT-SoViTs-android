@@ -154,6 +154,7 @@ class TimingTrace(
             "trace=$id stage=$stage phase=end offset_ms=${elapsedMs(eventStartNs)} " +
                 "duration_ms=${durationNs / 1_000_000.0} process_cpu_ms=$processCpuMs ok=$ok$suffix",
         )
+        PerfStats.recordStage(stage, durationNs / 1_000_000.0, processCpuMs)
     }
 
     private fun elapsedMs(atNs: Long): Double = (atNs - startNs) / 1_000_000.0
@@ -169,6 +170,9 @@ class TimingTrace(
 /** Associates lower-level model stages with the currently active synthesis/acceptance trace. */
 object TimingContext {
     private val active = ThreadLocal<TimingTrace?>()
+    @Volatile private var activeStage: String? = null
+
+    fun currentStage(): String? = activeStage
 
     fun <T> with(trace: TimingTrace, block: () -> T): T {
         val previous = active.get()
@@ -180,13 +184,26 @@ object TimingContext {
         }
     }
 
-    fun <T> measure(stage: String, block: () -> T): T = active.get()?.measure(stage, block) ?: run {
+    fun <T> measure(stage: String, block: () -> T): T {
+        val previousStage = activeStage
+        activeStage = stage
+        val trace = active.get()
+        if (trace != null) {
+            return try {
+                trace.measure(stage, block)
+            } finally {
+                activeStage = previousStage
+            }
+        }
         val startNs = SystemClock.elapsedRealtimeNanos()
         var ok = false
-        try {
-            return block().also { ok = true }
+        return try {
+            block().also { ok = true }
         } finally {
-            Log.i(TAG, "stage=$stage duration_ms=${(SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000.0} ok=$ok")
+            val durationMs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000.0
+            Log.i(TAG, "stage=$stage duration_ms=$durationMs ok=$ok")
+            PerfStats.recordStage(stage, durationMs)
+            activeStage = previousStage
         }
     }
 
