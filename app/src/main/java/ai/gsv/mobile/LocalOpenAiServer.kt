@@ -476,6 +476,11 @@ class LocalOpenAiServer(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (raw.isEmpty()) return listOf(trimmed)
+        val ordinalStart = Regex("^(第[一二三四五六七八九十百千零〇0-9]+|[0-9]+|[一二三四五六七八九十]+)")
+        if (raw.size in 2..5 && raw.all { ordinalStart.containsMatchIn(it) }) {
+            val merged = raw.joinToString("，") { it.trimEnd(*sentenceEnd.toCharArray()) }
+            if (merged.length <= MAX_SENTENCE_CHARS) return listOf(merged)
+        }
         val result = mutableListOf<String>()
         for (part in raw) {
             // Terminal punctuation may exceed MAX by one char.

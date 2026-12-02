@@ -527,7 +527,12 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private fun runVits(semantics: IntArray, textPadded: IntArray): FloatArray {
         val tier = manifest.selectVitsTier(semantics.size)
         val capacity = tier.semanticCapacity
-        val semanticPadded = IntArray(capacity) { 0 }
+        val padValue = when (manifest.vitsPadMode) {
+            "last" -> semantics.lastOrNull() ?: 0
+            "silence" -> manifest.silenceTokens.firstOrNull() ?: 0
+            else -> 0
+        }
+        val semanticPadded = IntArray(capacity) { padValue }
         semantics.take(capacity).forEachIndexed { index, value ->
             semanticPadded[index] = value
         }

@@ -45,10 +45,16 @@ internal data class LitertModelManifest(
     val referenceInput: String,
     val vitsModelPath: String = "/data/local/tmp/litert-cli/vits_litert_export_mask.tflite",
     val vitsAccelerator: String = "npu",
+    val vitsPadMode: String = "zero",
     val vitsTiers: List<VitsTier> = emptyList(),
+    val voiceId: String = "muxueer",
 ) {
     init {
         require(modelVersion.isNotBlank()) { "model_version is blank" }
+        require(voiceId.isNotBlank()) { "voice_id is blank" }
+        require(vitsPadMode in setOf("zero", "last", "silence")) {
+            "unsupported vits_pad_mode=$vitsPadMode"
+        }
         require(phoneCapacity > 0 && compactLength > 0 && layers > 0 && hidden > 0) {
             "invalid T2S shape: phone=$phoneCapacity compact=$compactLength layers=$layers hidden=$hidden"
         }
@@ -135,6 +141,7 @@ internal data class LitertModelManifest(
             jniSha = "",
             frontendProfile = "full-zh-en-g2pw-v3",
             referenceInput = "embedded",
+            voiceId = "muxueer",
         )
 
         fun load(root: File): LitertModelManifest {
@@ -196,7 +203,9 @@ internal data class LitertModelManifest(
                 referenceInput = stringValue("reference_input", legacyDefaults.referenceInput),
                 vitsModelPath = stringValue("vits_model_path", legacyDefaults.vitsModelPath),
                 vitsAccelerator = stringValue("vits_accelerator", "npu").lowercase(),
+                vitsPadMode = stringValue("vits_pad_mode", "zero").lowercase(),
                 vitsTiers = vitsTiers,
+                voiceId = stringValue("voice_id", legacyDefaults.voiceId),
             )
         }
 

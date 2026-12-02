@@ -1,81 +1,91 @@
 {
   "format": "gsv-litert-manifest",
   "format_version": 1,
-  "model_version": "v2Pro-michelle-calm",
+  "model_version": "v2Pro-xinghui-q5",
+  "voice_id": "xinghui-q5",
   "phone_capacity": 78,
-  "compact_length": 342,
+  "compact_length": 339,
   "layers": 24,
   "hidden": 512,
   "eos": 1024,
   "vocab": 1025,
-  "prompt_phone_len": 73,
-  "prompt_semantic_len": 191,
+  "prompt_phone_len": 58,
+  "prompt_semantic_len": 203,
   "refer_frames": 392,
   "sv_dim": 20480,
   "semantic_capacity": 160,
   "samples_per_semantic": 1280,
   "audio_samples": 204800,
   "text_capacity": 48,
-  "vits_model_path": "/data/local/tmp/litert-cli/vits_muxueer_160.tflite",
+  "vits_model_path": "/data/local/tmp/litert-cli/vits_xinghui_160.tflite",
   "decoder_tail_tokens": 0,
   "sample_rate": 32000,
   "silence_tokens": [
+    105,
+    280,
+    271,
+    72,
+    53,
+    234,
+    170,
+    875,
+    505,
+    536,
+    149,
+    967,
+    809,
+    492,
+    28,
     540,
     714,
-    29,
-    8
+    29
   ],
-  "t2s_prefill_sha256": "72558f656f2be31e4ec750eff835b82761f11ae1887fea12ce6ab56be66786e9",
-  "t2s_decode_sha256": "5df24aac1aadfabe98a21940b2c11fb051fb7b04cc5db3020b34b16482f8018d",
-  "vits_sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd",
-  "conditioning_sha256": "59720ed95e302dbc884bf181e2d1236a3baefd16867fb7319ca5e58f209c299a",
+  "t2s_prefill_sha256": "0383217e69e7207d67452ec0c28a8891213e3aa25836e95e99c311eb2fe5ba47",
+  "t2s_decode_sha256": "831f81b370838ef670ec2fb77a06e2090f0ba47faa252d383da49df6d490bc19",
+  "vits_sha256": "8001c815b27049fe3c4bc948ebbd205c7f4992ef094838b76010c0e1d0cb5839",
+  "conditioning_sha256": "3f78eb4d97dbcff509bfe265e78b93c2d7202b82dd29d19e098e90db6fe6cb29",
   "jni_sha256": "eb31f5e89ad0935396234a06870ab015af9e8990da50754eb9949122479acbb7",
   "frontend_profile": "full-zh-en-g2pw-v3",
   "reference_input": "embedded",
   "vits_tiers": [
     {
-      "semantic_capacity": 40,
-      "audio_samples": 51200,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_40.tflite",
-      "sha256": "3b39fd8060fb82fff84339c10bcd22c22e95390900cbc81ef3301ecaeb519e1c"
-    },
-    {
       "semantic_capacity": 60,
       "audio_samples": 76800,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_60.tflite",
-      "sha256": "f778d93117a105085efad1abaa90eeb70e6aa9d00d68f10dd73d0d4652fd3a5e"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_60.tflite",
+      "sha256": "7ab83e29556ca3f188d6d435dea952bfe83adf5b871edc9b4841671c53e85e07"
     },
     {
       "semantic_capacity": 80,
       "audio_samples": 102400,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_80.tflite",
-      "sha256": "b03de40d0dfbac97357dad7f23815a39fc3348e37d428ceb6f44c7e0285b331f"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_80.tflite",
+      "sha256": "9a43458bb1a72ab4853f5751bd29a6d635b79ebd622183125918d80991bf1a5e"
     },
     {
       "semantic_capacity": 100,
       "audio_samples": 128000,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_100.tflite",
-      "sha256": "2a1b75d919c6f066745744a4761c7829d82c5cd749f4f620edda8bcc29170a36"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_100.tflite",
+      "sha256": "738a9f0490cdc470d8aa9b8b4f95c21fedc69be0d8e3d31273ea97c10dd2826c"
     },
     {
       "semantic_capacity": 120,
       "audio_samples": 153600,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_120.tflite",
-      "sha256": "9f15e2f103194c27ddc9a5f0de7046222783a555aadaa94dae803f1eb34f41a1"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_120.tflite",
+      "sha256": "6f5075b86a01f2d693996e4b3cb818323e13b24cca433065030d2b46c620c2f7"
     },
     {
       "semantic_capacity": 140,
       "audio_samples": 179200,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_140.tflite",
-      "sha256": "175f3b6307f942056eb2c0fa95624d281393e299a14b9a19087ff0409aa3b5e0"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_140.tflite",
+      "sha256": "8cdebe6d470eec947042d30660cb592a943c51d9f4617fa5ac858283796ee8a6"
     },
     {
       "semantic_capacity": 160,
       "audio_samples": 204800,
-      "path": "/data/local/tmp/litert-cli/vits_muxueer_160.tflite",
-      "sha256": "f14387eb2480018cd36c05da2e6fa7d2301408d74cf4762978f629b40330e6dd"
+      "path": "/data/local/tmp/litert-cli/vits_xinghui_160.tflite",
+      "sha256": "8001c815b27049fe3c4bc948ebbd205c7f4992ef094838b76010c0e1d0cb5839"
     }
   ],
   "vits_accelerator": "gpu",
-  "t2s_step_sha256": "32e9a33cb761e702b3da118b1dd1ca76e37aecf9092f860ed9d0fc5682efeabc"
+  "vits_pad_mode": "last",
+  "t2s_step_sha256": "0046f88426fd1d6ce2c0091f55b955b32e5b0bdef26a0d1f0a5b59856a853bcd"
 }
