@@ -330,11 +330,14 @@ class LocalOpenAiServer(
     private fun localLanguage(json: JSONObject, text: String): String {
         val requested = json.optString("text_language", "中文").lowercase()
         if (requested in setOf("en", "english", "英文")) return "en"
+        if (requested in setOf("ja", "japanese", "all_ja", "日文", "日语")) return "ja"
         val hasCjk = text.codePoints().anyMatch { value ->
             value in 0x3400..0x9fff || value in 0x3040..0x30ff || value in 0xac00..0xd7af
         }
         val hasLatin = text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.LATIN }
+        val hasKana = text.codePoints().anyMatch { it in 0x3040..0x30ff }
         return when {
+            hasKana -> "ja"
             hasCjk && hasLatin -> "auto"
             hasCjk -> "zh"
             else -> "en"

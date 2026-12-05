@@ -47,8 +47,16 @@ internal data class LitertModelManifest(
     val vitsAccelerator: String = "npu",
     val vitsPadMode: String = "zero",
     val vitsTiers: List<VitsTier> = emptyList(),
+    val vitsAcousticPath: String = "",
+    val vitsAcousticSamples: Int = 0,
+    val vitsAcousticSha: String = "",
+    val vitsVocoderPath: String = "",
+    val vitsVocoderSha: String = "",
     val voiceId: String = "muxueer",
 ) {
+    val isSplitVits: Boolean
+        get() = vitsAcousticPath.isNotBlank() && vitsVocoderPath.isNotBlank() && vitsAcousticSamples > 0
+
     init {
         require(modelVersion.isNotBlank()) { "model_version is blank" }
         require(voiceId.isNotBlank()) { "voice_id is blank" }
@@ -83,6 +91,10 @@ internal data class LitertModelManifest(
         verifySha(File(root, "t2s_litert.pt"), t2sDecodeSha)
         verifySha(File(root, "t2s_step_pos_c502.tflite"), t2sStepSha)
         verifySha(File(vitsModelPath), vitsSha)
+        if (isSplitVits) {
+            verifySha(File(vitsAcousticPath), vitsAcousticSha)
+            verifySha(File(vitsVocoderPath), vitsVocoderSha)
+        }
         verifySha(File(root, "prompt_semantic.bin"), conditioningSha)
     }
 
@@ -205,6 +217,11 @@ internal data class LitertModelManifest(
                 vitsAccelerator = stringValue("vits_accelerator", "npu").lowercase(),
                 vitsPadMode = stringValue("vits_pad_mode", "zero").lowercase(),
                 vitsTiers = vitsTiers,
+                vitsAcousticPath = stringValue("vits_acoustic_path", ""),
+                vitsAcousticSamples = intValue("vits_acoustic_samples", 0),
+                vitsAcousticSha = stringValue("vits_acoustic_sha256", ""),
+                vitsVocoderPath = stringValue("vits_vocoder_path", ""),
+                vitsVocoderSha = stringValue("vits_vocoder_sha256", ""),
                 voiceId = stringValue("voice_id", legacyDefaults.voiceId),
             )
         }

@@ -1,0 +1,45 @@
+{
+  "format": "gsv-litert-manifest",
+  "format_version": 1,
+  "model_version": "v5turbo-kotori",
+  "voice_id": "kotori-v5turbo",
+  "phone_capacity": 128,
+  "compact_length": 395,
+  "layers": 24,
+  "hidden": 512,
+  "eos": 1024,
+  "vocab": 1025,
+  "prompt_phone_len": 86,
+  "prompt_semantic_len": 181,
+  "refer_frames": 333,
+  "sv_dim": 128,
+  "semantic_capacity": 160,
+  "samples_per_semantic": 1920,
+  "audio_samples": 307200,
+  "text_capacity": 128,
+  "vits_model_path": "/data/local/tmp/litert-cli/vits_v5turbo_kotori_144_jni6_i32_fullmel_noise.tflite",
+  "decoder_tail_tokens": 0,
+  "sample_rate": 48000,
+  "silence_tokens": [
+    486,
+    280
+  ],
+  "t2s_prefill_sha256": "54d57197d5f20702f124b988c8bf1c7c42551ca83010d7c4f32d8b0297f1d948",
+  "t2s_decode_sha256": "5849dcb2d31b14bf3a4ff096943ac8f920d28e858d37a3b4df2c6b8a05c85b27",
+  "vits_sha256": "63b40ccc01926f1f43cad398b2ad9379e3b43bc8f17e85a2d16986265d049753",
+  "conditioning_sha256": "cb04fa8dccb436427b3fc0c9dffe5f48b05ae11048b1501951a6e8b9c71bdca2",
+  "jni_sha256": "1837d6b30cf21b13945288d9fdab467cf9ab96559884f0011bda3b2dfd643e0a",
+  "frontend_profile": "full-ja-v2",
+  "reference_input": "embedded",
+  "vits_tiers": [
+    {
+      "semantic_capacity": 144,
+      "audio_samples": 276480,
+      "path": "/data/local/tmp/litert-cli/vits_v5turbo_kotori_144_jni6_i32_fullmel_noise.tflite",
+      "sha256": "63b40ccc01926f1f43cad398b2ad9379e3b43bc8f17e85a2d16986265d049753"
+    }
+  ],
+  "vits_accelerator": "cpu",
+  "vits_pad_mode": "zero",
+  "t2s_step_sha256": "67afa2b470f2ff970d9b268b0c78e55e88d06d5943111bea15c20103793659e3"
+}

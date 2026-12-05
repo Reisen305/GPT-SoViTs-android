@@ -24,6 +24,7 @@ private data class T2sOutput(
     val output: File,
     val semantics: IntArray,
     val textPadded: IntArray,
+    val textMask: FloatArray,
     val trace: TimingTrace,
 )
 
@@ -42,11 +43,18 @@ private inline fun <T> Module.useModule(block: (Module) -> T): T = try {
 class LitertVitsNpuBackend : ExecutionBackend {
     override fun supports(model: ModelPackage): Boolean {
         if (model.executor != "torchscript-cpu-staged" || !model.deployable) return false
-        val manifest = runCatching { ModelRuntimeManager.load(model, root) }.getOrNull() ?: return false
-        return requiredFiles(manifest).all { it.isFile && it.length() > 0L }
+        val manifest = runCatching { ModelRuntimeManager.load(model, root) }.getOrNull().also {
+            if (it == null) Log.w("GSV_VITS_SPLIT", "supports: manifest load failed")
+        } ?: return false
+        val missing = requiredFiles(manifest).filterNot { it.isFile && it.length() > 0L }
+        if (missing.isNotEmpty()) Log.w("GSV_VITS_SPLIT", "supports: missing ${missing.joinToString { it.path }}")
+        return missing.isEmpty()
     }
 
-    override fun open(model: ModelPackage): ExecutionSession = LitertVitsNpuSession(model)
+    override fun open(model: ModelPackage): ExecutionSession {
+        Log.i("GSV_VITS_SPLIT", "open requested")
+        return LitertVitsNpuSession(model)
+    }
 
     internal companion object {
         val root: File = File("/sdcard/models/gs/litert")
@@ -62,13 +70,20 @@ class LitertVitsNpuBackend : ExecutionBackend {
             File(runtimeDir, "libgsv_vits_jni.so"),
             File(runtimeDir, "libLiteRtDispatch_MediaTek.so"),
             File(runtimeDir, "libLiteRtCompilerPlugin_MediaTek.so"),
-        ) + manifest.vitsTiersOrFallback().map { File(it.path) }
+        ) + manifest.vitsTiersOrFallback().map { File(it.path) } +
+            if (manifest.isSplitVits) {
+                listOf(File(manifest.vitsAcousticPath), File(manifest.vitsVocoderPath))
+            } else {
+                emptyList()
+            }
     }
 }
 
 private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionSession {
     private val manifest = ModelRuntimeManager.load(model, LitertVitsNpuBackend.root)
-    override val displayName = if (manifest.vitsAccelerator == "gpu") {
+    override val displayName = if (manifest.isSplitVits) {
+        "Android CPU + LiteRT INT8 T2S + CPU acoustic + GPU vocoder (experimental)"
+    } else if (manifest.vitsAccelerator == "gpu") {
         "Android CPU + LiteRT INT8 T2S + GPU VITS (experimental)"
     } else {
         "Android CPU + LiteRT INT8 T2S + NPU VITS (experimental)"
@@ -77,6 +92,9 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
     private val vitsTiers = manifest.vitsTiersOrFallback().sortedBy { it.semanticCapacity }
     private val vitsHandles = mutableMapOf<Int, Long>()
     private val environment = Environment.create()
+    private var vocoderModel: CompiledModel? = null
+    private var vocoderInputs: List<TensorBuffer> = emptyList()
+    private var vocoderOutputs: List<TensorBuffer> = emptyList()
     private val t2sModel: CompiledModel
     private var t2sHandle: Long = 0L
     private var t2sStepHandle: Long = 0L
@@ -114,6 +132,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             promptSemantic = readInts(File(LitertVitsNpuBackend.root, "prompt_semantic.bin")).map { it.toLong() }.toLongArray()
 
             getVitsHandle(vitsTiers.last())
+            if (manifest.isSplitVits) createVocoderRunner()
             verifyJniArtifact()
 
             require(inputs.size == 3 && outputs.size == 3) { "unexpected T2S signature" }
@@ -126,6 +145,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             vitsTiers.forEach { manifest.verifyTierArtifact(it) }
             warmUp()
         } catch (error: Throwable) {
+            Log.e("GSV_VITS_SPLIT", "VITS backend open failed", error)
             if (t2sHandle != 0L) runCatching { GsvVitsNative.nativeDestroyT2s(t2sHandle) }
             vitsHandles.values.forEach { handle -> runCatching { GsvVitsNative.nativeDestroy(handle) } }
             vitsHandles.clear()
@@ -175,11 +195,41 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         return handle
     }
 
+    private fun createVocoderRunner() {
+        val options = CompiledModel.Options(setOf(Accelerator.GPU, Accelerator.CPU))
+        val model = CompiledModel.create(File(manifest.vitsVocoderPath).absolutePath, options, environment)
+        val inputs = model.createInputBuffers()
+        val outputs = model.createOutputBuffers()
+        require(inputs.size == 1 && outputs.size == 1) { "unexpected vocoder signature" }
+        vocoderModel = model
+        vocoderInputs = inputs
+        vocoderOutputs = outputs
+        Log.i("GSV_VITS_SPLIT", "GPU vocoder created: ${manifest.vitsVocoderPath}")
+    }
+
+    private fun runVocoder(mel: FloatArray): FloatArray {
+        val model = vocoderModel
+        if (model == null || vocoderInputs.isEmpty() || vocoderOutputs.isEmpty()) {
+            throw IllegalStateException("GPU vocoder is not initialized")
+        }
+        vocoderInputs[0].writeFloat(mel)
+        model.run(vocoderInputs, vocoderOutputs)
+        return vocoderOutputs[0].readFloat()
+    }
+
     private fun createVitsRunner(tier: VitsTier): Long {
-        val modelPath = File(tier.path).absolutePath
+        val modelPath = if (manifest.isSplitVits) {
+            File(manifest.vitsAcousticPath).absolutePath
+        } else {
+            File(tier.path).absolutePath
+        }
+        val outputSamples = if (manifest.isSplitVits) manifest.vitsAcousticSamples else tier.audioSamples
         val libraryDir = LitertVitsNpuBackend.runtimeDir.absolutePath
-        val nativeMode = when (manifest.vitsAccelerator) {
-            "gpu" -> 7
+        val nativeMode = when {
+            manifest.modelVersion.startsWith("v5") && manifest.vitsAccelerator == "gpu" -> 9
+            manifest.modelVersion.startsWith("v5") && manifest.vitsAccelerator == "npu" -> 10
+            manifest.modelVersion.startsWith("v5") -> 3
+            manifest.vitsAccelerator == "gpu" -> 7
             else -> 0
         }
         val handle = try {
@@ -191,7 +241,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 manifest.referFrames,
                 manifest.svDim,
                 tier.semanticCapacity,
-                tier.audioSamples,
+                outputSamples,
                 nativeMode,
             )
         } catch (error: UnsatisfiedLinkError) {
@@ -272,7 +322,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                 val dummySemantics = IntArray(tier.semanticCapacity) { 0 }
                 val dummyText = IntArray(manifest.textCapacity) { 0 }
                 val audio = TimingContext.measure("vits.warmup") {
-                    runVits(dummySemantics, dummyText)
+                    runVits(dummySemantics, dummyText, FloatArray(manifest.textCapacity) { 1f })
                 }
                 Log.i(
                     "GSV_LITERT",
@@ -288,7 +338,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             val prepared = runT2s(0, request, output, trace)
             val audio = TimingContext.with(trace) {
                 TimingContext.measure("vits.npu") {
-                    runVits(prepared.semantics, prepared.textPadded)
+                    runVits(prepared.semantics, prepared.textPadded, prepared.textMask)
                 }
             }
             TimingContext.with(trace) {
@@ -362,7 +412,7 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
                             try {
                                 val audio = TimingContext.with(item.trace) {
                                     TimingContext.measure("vits.npu") {
-                                        runVits(item.semantics, item.textPadded)
+                                        runVits(item.semantics, item.textPadded, item.textMask)
                                     }
                                 }
                                 TimingContext.with(item.trace) {
@@ -521,10 +571,13 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
 
         val textPadded = IntArray(manifest.textCapacity)
         phoneIds.take(manifest.textCapacity).forEachIndexed { slot, value -> textPadded[slot] = value.toInt() }
-        T2sOutput(index, output, semantics.toIntArray(), textPadded, trace)
+        val textMask = FloatArray(manifest.textCapacity) { slot ->
+            if (slot < phoneLength) 1f else 0f
+        }
+        T2sOutput(index, output, semantics.toIntArray(), textPadded, textMask, trace)
     }
 
-    private fun runVits(semantics: IntArray, textPadded: IntArray): FloatArray {
+    private fun runVits(semantics: IntArray, textPadded: IntArray, textMask: FloatArray): FloatArray {
         val tier = manifest.selectVitsTier(semantics.size)
         val capacity = tier.semanticCapacity
         val padValue = when (manifest.vitsPadMode) {
@@ -542,17 +595,21 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
             if (index < semantics.size) 1f else 0f
         }
         val refMask = FloatArray(manifest.referFrames) { 1f }
-        val audio = FloatArray(tier.audioSamples)
+        val acousticOutput = FloatArray(
+            if (manifest.isSplitVits) manifest.vitsAcousticSamples else tier.audioSamples
+        )
+        val svOrTextMask = if (manifest.modelVersion.startsWith("v5")) textMask else speakerEmbedding
         GsvVitsNative.nativeRun(
             getVitsHandle(tier),
             semanticPadded,
             textPadded,
             refer,
-            speakerEmbedding,
+            svOrTextMask,
             refMask,
             semanticMask,
-            audio,
+            acousticOutput,
         )
+        val audio = if (manifest.isSplitVits) runVocoder(acousticOutput) else acousticOutput
         // 生成层精准裁剪：按 manifest 的静音 token 从尾部剥离，而非固定 tail。
         var effective = semantics.size
         while (effective > 0 && semantics[effective - 1] in manifest.silenceTokens) {
@@ -592,11 +649,19 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         val text = IntArray(manifest.textCapacity) { (it * 7 + 3) % 100 }
         val refMask = FloatArray(manifest.referFrames) { 1f }
         val semMask = FloatArray(tier.semanticCapacity) { 1f }
-        val audio = FloatArray(tier.audioSamples)
+        val acousticOutput = FloatArray(
+            if (manifest.isSplitVits) manifest.vitsAcousticSamples else tier.audioSamples
+        )
         val durations = ArrayList<Long>(runs)
         repeat(maxOf(1, minOf(runs, 20))) {
             val start = System.currentTimeMillis()
-            GsvVitsNative.nativeRun(getVitsHandle(tier), semantic, text, refer, speakerEmbedding, refMask, semMask, audio)
+            val svOrTextMask = if (manifest.modelVersion.startsWith("v5")) {
+                FloatArray(manifest.textCapacity) { 1f }
+            } else {
+                speakerEmbedding
+            }
+            GsvVitsNative.nativeRun(getVitsHandle(tier), semantic, text, refer, svOrTextMask, refMask, semMask, acousticOutput)
+            if (manifest.isSplitVits) runVocoder(acousticOutput)
             durations += System.currentTimeMillis() - start
         }
         return durations.joinToString(",")
@@ -618,6 +683,10 @@ private class LitertVitsNpuSession(private val model: ModelPackage) : ExecutionS
         }
         vitsHandles.values.forEach { handle -> runCatching { GsvVitsNative.nativeDestroy(handle) } }
         vitsHandles.clear()
+        vocoderOutputs.forEach { runCatching { it.close() } }
+        vocoderInputs.forEach { runCatching { it.close() } }
+        runCatching { vocoderModel?.close() }
+        vocoderModel = null
         environment.close()
     }
 

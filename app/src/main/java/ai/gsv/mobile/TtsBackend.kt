@@ -414,8 +414,8 @@ internal fun requireReferenceInput(model: ModelPackage, reference: ReferenceInpu
 }
 
 internal fun requireSupportedLanguage(language: String, field: String = "language") {
-    require(language.lowercase() in setOf("auto", "zh", "en")) {
-        "$field=$language is unsupported; use auto, zh, or en"
+    require(language.lowercase() in setOf("auto", "zh", "en", "ja", "all_ja")) {
+        "$field=$language is unsupported; use auto, zh, en, or ja"
     }
 }
 
@@ -496,6 +496,7 @@ class TtsEngine(private val backends: List<ExecutionBackend>) : Closeable {
                         return@with
                     } catch (error: Throwable) {
                         errors += "${backend.javaClass.simpleName}: ${error.message ?: error::class.simpleName}"
+                        Log.e("GSV_BACKEND", "${backend.javaClass.simpleName} open failed", error)
                     }
                 }
                 lastLoadDiagnostic = errors.joinToString(" | ")
