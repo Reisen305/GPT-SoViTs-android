@@ -62,8 +62,8 @@ object ReferenceAudioDecoder {
     ): ReferenceInput {
         require(text.isNotBlank()) { "reference transcript is required" }
         val normalizedLanguage = language.trim().lowercase()
-        require(normalizedLanguage in setOf("auto", "zh", "en")) {
-            "reference language must be auto, zh, or en"
+        require(normalizedLanguage in setOf("auto", "zh", "en", "ja", "all_ja")) {
+            "reference language must be auto, zh, en, or ja"
         }
         val durationSeconds = samples.size.toDouble() / sampleRate
         require(durationSeconds in MIN_REFERENCE_SECONDS..MAX_REFERENCE_SECONDS) {

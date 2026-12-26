@@ -201,10 +201,11 @@ internal object VitsRefineProbe {
             }
             val sv = FloatArray(manifest.svDim) { ((it % 97) - 48) / 48f }
             val mask = FloatArray(manifest.referFrames) { 1f }
+            val semanticMask = FloatArray(tier.semanticCapacity) { 1f }
             val output = FloatArray(tier.audioSamples)
 
             val runStart = System.nanoTime()
-            GsvVitsNative.nativeRun(handle, semantic, text, refer, sv, mask, FloatArray(0), output)
+            GsvVitsNative.nativeRun(handle, semantic, text, refer, sv, mask, semanticMask, output)
             val runMs = (System.nanoTime() - runStart) / 1_000_000
             var max = 0f
             var sum = 0.0

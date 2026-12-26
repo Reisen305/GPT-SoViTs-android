@@ -30,22 +30,29 @@ internal class FullTextFrontend(
         val maxTokenCount: Int = bertSpans.maxOfOrNull { it.tokenIds.size } ?: 0
     }
 
-    private val chinese = FullZhFrontend(
-        frontendDir,
-        qnnTarget,
-        modelFile,
-        strictQnn,
-        staticRows,
-        staticSequenceLength,
-        htpFp16Precision,
-        htpGraphOptimizationMode,
-    )
+    private val chineseLazy: Lazy<FullZhFrontend> = lazy {
+        FullZhFrontend(
+            frontendDir,
+            qnnTarget,
+            modelFile,
+            strictQnn,
+            staticRows,
+            staticSequenceLength,
+            htpFp16Precision,
+            htpGraphOptimizationMode,
+        )
+    }
+    private val chinese: FullZhFrontend get() = chineseLazy.value
     private val english: EnglishFrontend by lazy { EnglishFrontend(frontendDir) }
+    private val japaneseLazy: Lazy<JapaneseFrontend> = lazy { JapaneseFrontend(frontendDir) }
+    private val japanese: JapaneseFrontend get() = japaneseLazy.value
 
     val qnnExecutionStats: QnnExecutionStats?
-        get() = chinese.qnnExecutionStats
+        get() = if (chineseLazy.isInitialized()) chinese.qnnExecutionStats else null
 
-    fun finalizeQnnProfiling() = chinese.finalizeQnnProfiling()
+    fun finalizeQnnProfiling() {
+        if (chineseLazy.isInitialized()) chinese.finalizeQnnProfiling()
+    }
 
     fun prepare(text: String, language: String): Prepared {
         val normalizedLanguage = language.lowercase()
@@ -59,6 +66,10 @@ internal class FullTextFrontend(
     }
 
     private fun prepareInternal(text: String, language: String): Prepared {
+        if (language == "ja" || language == "all_ja" || (language == "auto" && hasKana(text))) {
+            val value = japanese.prepare(text)
+            return Prepared(value.normalized, value.phoneIds, emptyList())
+        }
         val runs = if (language == "en") listOf(LanguageRun(false, text)) else splitRuns(text)
         val phones = ArrayList<Long>()
         val spans = ArrayList<BertSpan>()
@@ -128,6 +139,10 @@ internal class FullTextFrontend(
         return false
     }
 
+    private fun hasKana(text: String): Boolean = text.codePoints().anyMatch { value ->
+        value in 0x3040..0x30ff
+    }
+
     private fun isLatin(codePoint: Int): Boolean = Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.LATIN
     private fun isCjk(codePoint: Int): Boolean = when (Character.UnicodeScript.of(codePoint)) {
         Character.UnicodeScript.HAN,
@@ -137,11 +152,14 @@ internal class FullTextFrontend(
         else -> false
     }
 
-    override fun close() = chinese.close()
+    override fun close() {
+        if (chineseLazy.isInitialized()) chinese.close()
+        if (japaneseLazy.isInitialized()) japanese.close()
+    }
 
     private data class LanguageRun(val chinese: Boolean, val text: String)
 
     companion object {
-        private val supportedLanguages = setOf("auto", "zh", "en")
+        private val supportedLanguages = setOf("auto", "zh", "en", "ja", "all_ja")
     }
 }

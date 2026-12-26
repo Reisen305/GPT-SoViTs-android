@@ -101,6 +101,7 @@ internal fun GsvAppUi(
     onOpenProject: () -> Unit,
     onOpenUpstream: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onSelectVoiceRole: (String) -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenRelease: () -> Unit,
     onDismissUpdate: () -> Unit,
@@ -171,7 +172,7 @@ internal fun GsvAppUi(
             )
             AppTab.SETTINGS -> SettingsScreen(
                 state, onStateChange, onInstallPipelines, onPickPipeline, onStartApi, onStopApi,
-                onSelectLanguage, onCheckUpdate, onOpenRelease, onOpenProject, onOpenUpstream,
+                onSelectLanguage, onSelectVoiceRole, onCheckUpdate, onOpenRelease, onOpenProject, onOpenUpstream,
                 Modifier.padding(padding),
             )
         }
@@ -570,6 +571,7 @@ private fun SettingsScreen(
     start: () -> Unit,
     stop: () -> Unit,
     language: (AppLanguage) -> Unit,
+    selectVoiceRole: (String) -> Unit,
     checkUpdate: () -> Unit,
     openRelease: () -> Unit,
     project: () -> Unit,
@@ -596,6 +598,19 @@ private fun SettingsScreen(
             OutlinedTextField(state.port, { change(state.copy(port = it)) },
                 label = { Text(stringResource(R.string.port)) }, singleLine = true,
                 enabled = !state.serverEnabled, modifier = Modifier.fillMaxWidth())
+        }
+        SectionCard(R.string.ui_voice_role, R.string.ui_voice_role_hint) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceRoleManager.roles.forEach { role ->
+                    FilterChip(state.voiceRole == role.id,
+                        { if (!state.busy) selectVoiceRole(role.id) },
+                        label = { Text(role.label) })
+                }
+            }
+            if (state.voiceRoleStatus.isNotBlank()) {
+                Text(state.voiceRoleStatus, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         SectionCard(R.string.app_language, R.string.ui_language_hint) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

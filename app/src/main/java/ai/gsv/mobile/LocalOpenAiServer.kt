@@ -34,6 +34,7 @@ class LocalOpenAiServer(
     private val onRequestStart: () -> Unit = {},
     private val onRequestFinish: () -> Unit = {},
     private val debugVits: (Int) -> String = { "unsupported" },
+    private val ensureLocalReady: () -> Boolean = { false },
 ) : NanoHTTPD(LOOPBACK, port) {
     val endpoint: String = "http://$LOOPBACK:$port/v1"
 
@@ -117,7 +118,7 @@ class LocalOpenAiServer(
     }
 
     private fun speechResponse(session: IHTTPSession): Response = synchronized(requestLock) {
-        if (!isReady()) throw ModelUnavailableException("model is not loaded")
+        if (!ensureLocalReady()) throw ModelUnavailableException("model is not loaded")
         val body = readJsonBody(session)
         val json = runCatching { JSONObject(body) }
             .getOrElse { throw IllegalArgumentException("request body must be valid JSON") }
@@ -253,6 +254,7 @@ class LocalOpenAiServer(
 
     private fun awaitLocalReady() {
         if (isReady()) return
+        ensureLocalReady()
         val deadline = System.nanoTime() + LOCAL_READY_TIMEOUT_MILLIS * 1_000_000L
         while (!isReady() && System.nanoTime() < deadline) {
             try {
@@ -330,11 +332,14 @@ class LocalOpenAiServer(
     private fun localLanguage(json: JSONObject, text: String): String {
         val requested = json.optString("text_language", "中文").lowercase()
         if (requested in setOf("en", "english", "英文")) return "en"
+        if (requested in setOf("ja", "japanese", "all_ja", "日文", "日语")) return "ja"
         val hasCjk = text.codePoints().anyMatch { value ->
             value in 0x3400..0x9fff || value in 0x3040..0x30ff || value in 0xac00..0xd7af
         }
         val hasLatin = text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.LATIN }
+        val hasKana = text.codePoints().anyMatch { it in 0x3040..0x30ff }
         return when {
+            hasKana -> "ja"
             hasCjk && hasLatin -> "auto"
             hasCjk -> "zh"
             else -> "en"

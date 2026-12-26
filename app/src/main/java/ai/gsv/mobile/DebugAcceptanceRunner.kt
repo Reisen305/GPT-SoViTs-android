@@ -37,6 +37,9 @@ internal object DebugAcceptanceRunner {
                 val result = File(resultRoot, "result.txt")
                 result.writeText("RUNNING model=$modelPath\n")
                 runCatching {
+                    intent.getStringExtra("cpu_product_role")?.let { roleId ->
+                        VoiceRoleManager.select(activity, roleId)
+                    }
                     val model = if (modelPath == "@installed") {
                         ModelPackage.openInstalledCpuPair(activity)
                     } else {

@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ResultReceiver
 import android.util.Log
@@ -18,10 +20,19 @@ internal const val LOCAL_TTS_GATEWAY_PREFERENCES = "components"
 
 class LocalOpenAiService : Service() {
     private var server: LocalOpenAiServer? = null
+    private var idleThread: HandlerThread? = null
+    private var idleHandler: Handler? = null
+    private val unloadIfIdle = object : Runnable {
+        override fun run() {
+            GsvRuntime.unloadIfIdle(UNLOAD_IDLE_MILLIS)
+            idleHandler?.postDelayed(this, UNLOAD_CHECK_MILLIS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         GsvRuntime.retainService()
+        VoiceRoleManager.initialize(this)
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -72,16 +83,17 @@ class LocalOpenAiService : Service() {
                 debugVits = { runs ->
                     synchronized(GsvRuntime.engineLock) { GsvRuntime.engine.debugVits(runs) }
                 },
+                ensureLocalReady = { GsvRuntime.ensureLocalModelLoaded(applicationContext) },
             ).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
         }.onSuccess { running ->
             server = running
+            startIdleUnload()
             GsvRuntime.apiEndpoint = running.endpoint
             GsvRuntime.apiError = null
             gatewayPreferences().edit()
                 .putBoolean(PREF_ENABLED, true)
                 .putInt(PREF_PORT, port)
                 .apply()
-            ensureLocalModelLoaded()
             receiver?.send(RESULT_STARTED, android.os.Bundle().apply {
                 putString(EXTRA_ENDPOINT, running.endpoint)
             })
@@ -97,6 +109,7 @@ class LocalOpenAiService : Service() {
     }
 
     override fun onDestroy() {
+        stopIdleUnload()
         server?.stop()
         server = null
         PerfSampler.stop()
@@ -106,22 +119,20 @@ class LocalOpenAiService : Service() {
         super.onDestroy()
     }
 
-    private fun ensureLocalModelLoaded() {
-        if (GsvRuntime.engine.isLoaded) return
-        Thread({
-            synchronized(GsvRuntime.engineLock) {
-                if (GsvRuntime.engine.isLoaded) return@synchronized
-                runCatching {
-                    val model = ModelPackage.openInstalled(this)
-                        ?: error("no installed local voice model")
-                    GsvRuntime.engine.load(model)
-                }.onSuccess {
-                    Log.i("GSV_BVOICE", "local fallback model loaded: ${GsvRuntime.engine.backendName}")
-                }.onFailure { error ->
-                    Log.w("GSV_BVOICE", "local fallback model unavailable: ${error.message}")
-                }
-            }
-        }, "gsv-local-model-load").start()
+    private fun startIdleUnload() {
+        if (idleHandler != null) return
+        val thread = HandlerThread("gsv-engine-idle").apply { start() }
+        val handler = Handler(thread.looper)
+        idleThread = thread
+        idleHandler = handler
+        handler.postDelayed(unloadIfIdle, UNLOAD_CHECK_MILLIS)
+    }
+
+    private fun stopIdleUnload() {
+        idleHandler?.removeCallbacks(unloadIfIdle)
+        idleHandler = null
+        idleThread?.quitSafely()
+        idleThread = null
     }
 
     private fun gatewayPreferences() = getSharedPreferences(LOCAL_TTS_GATEWAY_PREFERENCES, Context.MODE_PRIVATE)
@@ -172,6 +183,8 @@ class LocalOpenAiService : Service() {
         const val RESULT_ERROR = 2
         private const val CHANNEL_ID = "openai-local-api"
         private const val NOTIFICATION_ID = 9880
+        private const val UNLOAD_IDLE_MILLIS = 3 * 60 * 1000L
+        private const val UNLOAD_CHECK_MILLIS = 30 * 1000L
         internal const val PREF_ENABLED = "local_tts_gateway_enabled"
         internal const val PREF_PORT = "local_tts_gateway_port"
 

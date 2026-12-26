@@ -59,7 +59,7 @@ def main() -> None:
         run(sys.executable,here/'compile_frontend_phrases.py','--upstream',upstream,'--output',phrase_cache)
     frontend=here.parent/'build/g2pw-mobile-v3'
     frontend_files=(
-        'frontend.json','g2pW.onnx','jieba-dict.txt','jieba-pos-hmm.bin',
+        'frontend.json','japanese.json','g2pW.onnx','jieba-dict.txt','jieba-pos-hmm.bin',
         'polyphonic.rep','polyphonic-fix.rep','english.json','english-lexicon.tsv',
         'english-homographs.tsv','english-names.tsv','english-tagger.bin','english-g2p.bin',
         'english-unigrams.tsv','english-bigrams.tsv',

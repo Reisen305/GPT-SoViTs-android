@@ -18,6 +18,7 @@ from build_qnn_htp_context import ANDROID_QNN_RUNTIME_VERSION, TARGETS, TARGET_S
 
 FRONTEND_FILES = (
     "frontend.json",
+    "japanese.json",
     "jieba-dict.txt",
     "jieba-pos-hmm.bin",
     "polyphonic.rep",

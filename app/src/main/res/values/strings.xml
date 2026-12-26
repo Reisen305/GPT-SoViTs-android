@@ -195,6 +195,8 @@
     <string name="ui_memory_scope">PSS estimates this App’s RAM use. It is not a CPU/NPU split and may exclude DSP memory.</string>
     <string name="ui_api_hint">OpenAI-compatible speech endpoint on this device only.</string>
     <string name="ui_language_hint">Choose the language used by the interface.</string>
+    <string name="ui_voice_role">Voice model</string>
+    <string name="ui_voice_role_hint">Switch the active voice role in place; no app restart needed.</string>
     <string name="ui_components_hint">Manage installed pipelines.</string>
     <string name="ui_first_run_hint">A pipeline contains shared text processing. Install one before adding separate voice models.</string>
     <string name="update_title">App updates</string>

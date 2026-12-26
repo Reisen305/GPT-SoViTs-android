@@ -31,7 +31,7 @@ class LitertT2sBackend : ExecutionBackend {
     override fun open(model: ModelPackage): ExecutionSession = LitertT2sSession(model)
 
     internal companion object {
-        val root: File = File("/sdcard/models/gs/litert")
+        val root: File get() = VoiceRoleManager.currentRoot()
 
         fun requiredFiles(): List<File> = listOf(
             File(root, "t2s_int8.tflite"),

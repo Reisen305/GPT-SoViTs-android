@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applySystemBars()
         GsvRuntime.retainActivity()
+        VoiceRoleManager.initialize(this)
         val prefs = getSharedPreferences("components", MODE_PRIVATE)
         ModelPackage.restorePipelineArchives(this)
         val loaded = engine.loadedPackage
@@ -161,6 +162,7 @@ class MainActivity : ComponentActivity() {
             ).toString(),
             models = readModelRecords(),
             appLanguage = AppLocale.selected(this),
+            voiceRole = VoiceRoleManager.current().id,
             modelInfo = loaded?.let { "${it.name} / ${it.productVersion.ifBlank { it.version }} / ${it.sampleRate} Hz" }
                 ?: getString(R.string.model_not_loaded),
             modelLoaded = loaded != null,
@@ -836,15 +838,23 @@ class MainActivity : ComponentActivity() {
                 }
                 withContext(Dispatchers.Default) {
                     synchronized(engineLock) {
-                        engine.synthesize(
-                            SynthesisRequest(
-                                state.text,
-                                language = state.textLanguage,
-                                options = options,
-                                reference = reference,
-                            ),
-                            File(cacheDir, "tts.wav"),
-                        )
+                        GsvRuntime.beginRequest()
+                        try {
+                            require(GsvRuntime.ensureLocalModelLoaded(this@MainActivity)) {
+                                "no installed local voice model"
+                            }
+                            engine.synthesize(
+                                SynthesisRequest(
+                                    state.text,
+                                    language = state.textLanguage,
+                                    options = options,
+                                    reference = reference,
+                                ),
+                                File(cacheDir, "tts.wav"),
+                            )
+                        } finally {
+                            GsvRuntime.endRequest()
+                        }
                     }
                 }
             }.onSuccess {
@@ -989,6 +999,20 @@ class MainActivity : ComponentActivity() {
         recreate()
     }
 
+    private fun selectVoiceRole(roleId: String) {
+        if (ui.busy || ui.voiceRole == roleId) return
+        ui = ui.copy(busy = true, voiceRoleStatus = "Switching voice model…")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { VoiceRoleManager.select(this@MainActivity, roleId) }
+            withContext(Dispatchers.Main) {
+                ui = result.fold(
+                    onSuccess = { ui.copy(voiceRole = it.id, busy = false, voiceRoleStatus = "Active voice: ${it.label}") },
+                    onFailure = { ui.copy(busy = false, voiceRoleStatus = "Voice switch failed: ${it.message.orEmpty()}") },
+                )
+            }
+        }
+    }
+
     private fun restoreSynthesisState(state: Bundle?): UiState {
         if (state == null) return ui
         return ui.copy(
@@ -1030,6 +1054,7 @@ class MainActivity : ComponentActivity() {
             onOpenProject = { openWebsite(PROJECT_URL) },
             onOpenUpstream = { openWebsite(UPSTREAM_URL) },
             onSelectLanguage = ::selectAppLanguage,
+            onSelectVoiceRole = ::selectVoiceRole,
             onCheckUpdate = { checkForUpdates(automatic = false) },
             onOpenRelease = { ui.releaseCheck?.let { openWebsite(it.openUrl) } },
             onDismissUpdate = ::dismissUpdatePrompt,
@@ -1124,6 +1149,8 @@ internal data class UiState(
     val inferenceStage: String = "", val inferenceCurrent: Int = 0, val inferenceTotal: Int = 0,
     val inferenceRate: Double = 0.0,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val voiceRole: String = VoiceRoleManager.DEFAULT_ROLE_ID,
+    val voiceRoleStatus: String = "",
     val updateChecking: Boolean = false, val releaseCheck: ReleaseCheckResult? = null,
     val updateStatus: String = "", val showUpdatePrompt: Boolean = false,
 )
